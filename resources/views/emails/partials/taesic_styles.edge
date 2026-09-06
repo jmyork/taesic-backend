@@ -33,6 +33,8 @@
     .btn     { width: 100% !important; }
     .btn td  { display: block !important; }
     .code    { font-size: 28px !important; letter-spacing: 6px !important; }
+    /* O rodapé saiu do cartão e é hoje uma tabela própria — encolhe com ele. */
+    .footer-wrap { width: 100% !important; }
   }
 
   /* ── Modo escuro ──────────────────────────────────────────────
@@ -54,7 +56,11 @@
     .rule        { border-color: #1f2f4d !important; }
     .notice      { background-color: #2b2113 !important; border-color: #5c4a19 !important; }
     .notice-text { color: #fcd9a0 !important; }
-    .footer      { background-color: #0d1729 !important; border-color: #1f2f4d !important; }
+    .callout     { background-color: #13254a !important; border-color: #3b82f6 !important; }
+    .callout-text{ color: #bfd7ff !important; }
+    .tagline     { color: #a9c0ea !important; }
+    /* O rodapé está sobre o fundo da página: herda-o, não pinta nada por baixo. */
+    .footer      { background-color: transparent !important; }
     .link        { color: #93c5fd !important; }
   }
 </style>

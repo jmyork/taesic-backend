@@ -1,8 +1,8 @@
-{{-- Aviso para o endereço ANTIGO. Sem nenhum link accionável, de propósito: é a única
+{{-- Aviso para o endereço antigo. Sem nenhum link accionável, de propósito: é a única
      forma de o dono da conta detectar uma alteração que não pediu. --}}
 @component('emails/components/carta', {
   year,
-  preheader: 'O email da sua conta deixou de ser este. Se não foi você, avise um administrador.'
+  preheader: 'O email da sua conta foi alterado. Se não foi você, contacte um administrador.'
 })
 
   @component('emails/components/titulo')
@@ -12,18 +12,18 @@
   @component('emails/components/texto')
     {{ user.username }}, o email da sua conta em
     <span class="strong" style="font-weight:600;color:#0f172a;">{{ company.name }}</span>
-    passou de {{ user.email }} (este) para
+    foi alterado de {{ user.email }} (este endereço) para
     <span class="strong" style="font-weight:600;color:#0f172a;">{{ emailNovo }}</span>.
-    As mensagens da conta passam a ir para o endereço novo.
+    A partir de agora, todas as mensagens da conta serão enviadas para o novo endereço.
   @end
 
   @component('emails/components/aviso')
-    <strong style="font-weight:700;">Não reconhece esta alteração?</strong> Avise já um
-    administrador da {{ company.name }} — só um administrador pode repor o endereço correcto.
+    <strong style="font-weight:700;">Não reconhece esta alteração?</strong> Contacte imediatamente um
+    administrador da {{ company.name }}. Apenas um administrador pode repor o endereço correcto.
   @end
 
   @component('emails/components/nota')
-    Esta mensagem não tem nenhum link para clicar, de propósito: o TAESIC nunca lhe pede
+    Esta mensagem não contém nenhum link para clicar, de propósito. O TAESIC nunca solicita
     dados de acesso por email.
   @end
 

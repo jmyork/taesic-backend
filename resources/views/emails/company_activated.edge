@@ -1,8 +1,8 @@
 {{-- Empresa activada (listener de EmpresaActivated). O botão só aparece se houver link de
-     definição de palavra-passe — antes o listener nunca o passava e ficava sem destino. --}}
+     definição de palavra-passe. Antes o listener nunca o passava e ficava sem destino. --}}
 @component('emails/components/carta', {
   year,
-  preheader: 'A conta está activa. Já pode entrar na plataforma.'
+  preheader: 'A sua conta está activa. Já pode entrar na plataforma.'
 })
 
   @component('emails/components/titulo')
@@ -10,8 +10,8 @@
   @end
 
   @component('emails/components/texto')
-    A empresa <span class="strong" style="font-weight:600;color:#0f172a;">{{ companyName }}</span>
-    está activada. Já pode entrar com o seu email e a palavra-passe que escolheu no registo.
+    A conta da empresa <span class="strong" style="font-weight:600;color:#0f172a;">{{ companyName }}</span>
+    está activa. Pode já entrar na plataforma com o seu email e a palavra-passe definida no registo.
   @end
 
   @component('emails/components/painel')
@@ -19,7 +19,7 @@
     <p class="text" style="margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:14.5px;line-height:24px;color:#334155;">
       1. Complete os dados da empresa e as contas bancárias.<br />
       2. Registe os produtos e o stock inicial.<br />
-      3. Crie as contas da equipa — cada pessoa recebe um email para definir a sua palavra-passe.
+      3. Crie as contas da equipa. Cada membro recebe um email próprio para definir a sua palavra-passe.
     </p>
   @end
 
@@ -27,7 +27,7 @@
     @!component('emails/components/botao', {
       url: password_definition_url,
       texto: 'Definir nova palavra-passe',
-      nota: 'Só se quiser trocar de palavra-passe antes de entrar. Válido 24 horas.'
+      nota: 'Utilize este link apenas se quiser alterar a sua palavra-passe antes de entrar. Válido por 24 horas.'
     })
   @end
 

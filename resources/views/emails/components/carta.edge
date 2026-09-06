@@ -11,6 +11,9 @@
   O conteúdo do email vai no slot por omissão. Componentes NÃO herdam o estado de quem os
   usa (só as props), por isso `year` tem de ser passado explicitamente — o `@include` do
   rodapé, esse, já vê as props deste componente.
+
+  O rodapé está FORA da tabela `.card`, sobre o fundo cinzento da página (referência de
+  estilo, ponto 4) — daí o partial ser hoje uma tabela própria e já não um <tr>.
 --}}
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html lang="pt" xmlns="http://www.w3.org/1999/xhtml">
@@ -28,25 +31,29 @@
     @include('emails/partials/taesic_styles')
   </head>
 
-  <body class="body" style="margin:0;padding:0;width:100%;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">
-    <div style="display:none;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#f1f5f9;">{{ preheader ?? '' }}</div>
+  <body class="body" style="margin:0;padding:0;width:100%;background-color:#eef2fb;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;">
+    <div style="display:none;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#eef2fb;">{{ preheader ?? '' }}</div>
 
-    <table role="presentation" class="bg" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#f1f5f9" style="background-color:#f1f5f9;">
+    <table role="presentation" class="bg" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#eef2fb" style="background-color:#eef2fb;">
       <tr>
         <td align="center" style="padding:32px 12px 44px 12px;">
-          <table role="presentation" class="card" width="600" border="0" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="width:600px;max-width:600px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:14px;">
+
+          <table role="presentation" class="card" width="600" border="0" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="width:600px;max-width:600px;background-color:#ffffff;border-radius:14px;">
 
             @include('emails/partials/taesic_header')
 
             <tr>
-              <td class="px" style="padding:34px 40px 30px 40px;">
+              {{-- Última linha do cartão desde que o rodapé saiu daqui: leva o
+                   arredondamento de baixo que era do rodapé. --}}
+              <td class="px" style="padding:34px 40px 32px 40px;border-radius:0 0 14px 14px;">
                 {{{ await $slots.main() }}}
               </td>
             </tr>
 
-            @include('emails/partials/taesic_footer')
-
           </table>
+
+          @include('emails/partials/taesic_footer')
+
         </td>
       </tr>
     </table>

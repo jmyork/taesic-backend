@@ -44,6 +44,8 @@ test.group('emails — todos os templates renderizam', (group) => {
     assert.include(html, '<!DOCTYPE html', `${contexto}: sem doctype`)
     assert.include(html, 'TAESIC', `${contexto}: sem o cabeçalho da marca`)
     assert.include(html, 'Este é um email automático', `${contexto}: sem rodapé`)
+    // O rodapé vive FORA do cartão branco, numa tabela própria (ver components/carta).
+    assert.include(html, 'footer-wrap', `${contexto}: rodapé fora do sítio`)
     assert.include(html, String(new Date().getFullYear()), `${contexto}: rodapé sem ano`)
     // Uma prop/variável em falta chega ao HTML como "undefined" — e um erro de sintaxe do
     // Edge deixa o próprio `@component`/`{{` no output em vez de o executar.
@@ -63,6 +65,10 @@ test.group('emails — todos os templates renderizam', (group) => {
     assert.include(html, 'Padaria Central')
     assert.include(html, 'https://app.taesic.ao/verify/tok-123')
     assert.include(html, 'Activar a conta', 'o botão tem de existir')
+    // A nota de segurança é a caixa azul (components/seguranca), não texto solto: um
+    // componente que desapareça leva o aviso com ele sem rebentar nada.
+    assert.include(html, 'class="callout"', 'a nota de segurança tem de ser a caixa azul')
+    assert.include(html, 'sem confirmação a conta não é activada')
   })
 
   test('definição de palavra-passe (conta de funcionário criada)', async ({ assert }) => {
@@ -75,6 +81,8 @@ test.group('emails — todos os templates renderizam', (group) => {
     assert.include(html, 'https://app.taesic.ao/reset/tok-456')
     // Nunca, em circunstância nenhuma, uma palavra-passe dentro deste email.
     assert.notInclude(html.toLowerCase(), 'palavra-passe temporária')
+    assert.include(html, 'class="callout"', 'a nota de segurança tem de ser a caixa azul')
+    assert.include(html, 'Nunca enviamos palavras-passe por email')
   })
 
   test('recuperação de palavra-passe', async ({ assert }) => {

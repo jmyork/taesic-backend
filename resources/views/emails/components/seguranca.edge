@@ -1,0 +1,26 @@
+{{--
+  Caixa de aviso de segurança: fundo azul muito claro, borda esquerda azul mais grossa
+  (tipo "callout") e texto azul-escuro mais pequeno do que o corpo (referência de estilo,
+  ponto 3).
+
+  É o par azul do `aviso` (âmbar): este é para a nota de segurança que acompanha um link
+  de acesso — aquele é para chamar a atenção sobre uma ocorrência. O slot é texto simples;
+  o parágrafo é feito aqui. Para conteúdo em blocos, usar `painel`.
+
+  A borda esquerda vai também repetida em `border-left-width` para o Outlook, que aceita
+  bordas por lado em <td> mas ignora o `border-radius`.
+--}}
+<table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="margin:4px 0 8px 0;">
+  <tr>
+    <td
+      class="callout"
+      bgcolor="#eff6ff"
+      style="background-color:#eff6ff;border-left:4px solid #1e3a8a;border-left-width:4px;border-radius:0 10px 10px 0;padding:14px 18px;"
+    >
+      <p
+        class="callout-text"
+        style="margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:13.5px;line-height:21px;color:#1e3a8a;"
+      >{{{ await $slots.main() }}}</p>
+    </td>
+  </tr>
+</table>

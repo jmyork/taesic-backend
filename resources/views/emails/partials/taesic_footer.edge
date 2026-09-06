@@ -1,25 +1,63 @@
 {{--
-  Rodapé comum a todos os emails. É um <tr> — vive dentro da tabela `.card`.
+  Rodapé comum a todos os emails.
+
+  Ao contrário da versão anterior, JÁ NÃO é um <tr> do cartão branco: é uma tabela
+  própria, por baixo do cartão e sobre o fundo cinzento da página (referência de
+  estilo, ponto 4). Quem o incluir tem de o fazer FORA da tabela `.card` — é o que
+  `emails/components/carta` faz.
+
   Precisa de `year` no contexto (todas as Mailables em app/mails/ já o passam).
+
+  ⚠️ POR PREENCHER — as duas linhas abaixo ficam VAZIAS de propósito; nada foi
+  inventado. Enquanto estiverem vazias, a linha de suporte não aparece e o rodapé
+  fica só com o texto que já existia.
+
+    linhaSuporte — a linha de contacto de suporte (na referência: "Precisa de ajuda?
+                   Escreva para … ou ligue …"). É impressa como HTML, portanto pode
+                   levar um <a> lá dentro.
+                   ⚠️ Se puser lá um link, use `mailto:` ou `tel:` — NUNCA `http`.
+                   `promotor_otp` e `email_alterado_aviso` são emails sem nada para
+                   clicar de propósito, e há dois testes em
+                   tests/functional/emails_render.spec.ts a exigir que continuem assim
+                   (`assert.notInclude(html, 'href="http')`).
+    localizacao  — acrescentada ao fim da linha do copyright (na referência: "Luanda,
+                   Angola").
 --}}
-<tr>
-  <td
-    bgcolor="#f8fafc"
-    align="center"
-    class="footer px"
-    style="background-color:#f8fafc;border-top:1px solid #e2e8f0;border-radius:0 0 14px 14px;padding:22px 40px 24px 40px;"
-  >
-    <p
-      class="muted"
-      style="margin:0 0 5px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:18px;color:#64748b;"
-    >
-      Este é um email automático. Não responda a esta mensagem.
-    </p>
-    <p
-      class="muted"
-      style="margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:18px;color:#94a3b8;"
-    >
-      &copy; {{ year }} TAESIC
-    </p>
-  </td>
-</tr>
+@let(linhaSuporte = '')
+@let(localizacao = '')
+
+<table
+  role="presentation"
+  class="footer-wrap"
+  width="600"
+  border="0"
+  cellpadding="0"
+  cellspacing="0"
+  align="center"
+  style="width:600px;max-width:600px;margin:0 auto;"
+>
+  <tr>
+    <td class="footer px" align="center" style="padding:20px 40px 0 40px;text-align:center;">
+
+      @if(linhaSuporte)
+        <p
+          class="muted"
+          style="margin:0 0 5px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:18px;color:#94a3b8;text-align:center;"
+        >
+          {{{ linhaSuporte }}}
+        </p>
+      @end
+
+      <p
+        class="muted"
+        style="margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:18px;color:#94a3b8;text-align:center;"
+      >
+        {{-- As duas linhas do rodapé antigo, agora numa só (referência de estilo,
+             ponto 4). O texto é o mesmo, palavra por palavra. --}}
+        Este é um email automático. Não responda a esta mensagem.
+        &copy; {{ year }} TAESIC{{ localizacao ? '. ' + localizacao : '' }}
+      </p>
+
+    </td>
+  </tr>
+</table>

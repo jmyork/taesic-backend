@@ -2,7 +2,7 @@
      seleccionável e copiável em qualquer cliente. --}}
 @component('emails/components/carta', {
   year,
-  preheader: 'O seu código de acesso ao painel de promotor. Válido 10 minutos.'
+  preheader: 'O seu código de acesso ao painel de promotor. Válido durante 10 minutos.'
 })
 
   @component('emails/components/titulo')
@@ -10,7 +10,7 @@
   @end
 
   @component('emails/components/texto')
-    Olá, {{ nome }}. Introduza este código no ecrã de entrada para abrir o seu painel:
+    Olá, {{ nome }}. Introduza este código no ecrã de entrada para aceder ao seu painel:
   @end
 
   @component('emails/components/painel', { alinhamento: 'center' })
@@ -18,12 +18,12 @@
   @end
 
   @component('emails/components/aviso')
-    Válido durante <strong style="font-weight:700;">10 minutos</strong> e só pode ser usado
-    uma vez. Pedir um código novo anula este.
+    Válido durante <strong style="font-weight:700;">10 minutos</strong> e apenas para uma
+    utilização. Ao pedir um código novo, este deixa de ser válido.
   @end
 
   @component('emails/components/nota')
-    Se não foi você a pedir este código, ignore este email — e nunca o partilhe com ninguém.
+    Se não foi você a pedir este código, ignore este email. Nunca o partilhe com ninguém.
   @end
 
 @end

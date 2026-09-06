@@ -1,4 +1,5 @@
 {{-- Registo de uma empresa: falta confirmar o email do dono para a conta ficar activa. --}}
+
 @component('emails/components/carta', {
   year,
   preheader: 'Um clique confirma o seu email e activa a conta. Válido 24 horas.'
@@ -10,18 +11,18 @@
 
   @component('emails/components/texto')
     O registo da empresa <span class="strong" style="font-weight:600;color:#0f172a;">{{ user.companyName }}</span>
-    foi criado com o email <span class="strong" style="font-weight:600;color:#0f172a;">{{ user.email }}</span>.
-    Falta confirmar este endereço — depois entra com a palavra-passe que escolheu no registo.
+    foi criado com sucesso, associado ao email <span class="strong" style="font-weight:600;color:#0f172a;">{{ user.email }}</span>.
+    Para activar a conta, confirme este endereço de email. Depois de confirmado, poderá entrar utilizando a palavra-passe definida no registo.
   @end
 
   @!component('emails/components/botao', {
     url: verifyUrl,
     texto: 'Activar a conta',
-    nota: 'Válido 24 horas, uma única vez — se expirar, a página pede um email novo.'
+    nota: 'Link válido por 24 horas e de uso único. Se expirar, poderá solicitar um novo email de activação.'
   })
 
-  @component('emails/components/nota')
-    Se não foi você a criar esta conta, ignore este email: sem confirmação a conta não é activada.
+  @component('emails/components/seguranca')
+    Se não foi você quem criou esta conta, ignore este email. Sem confirmação, a conta não será activada.
   @end
 
 @end
