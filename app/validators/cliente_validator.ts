@@ -54,6 +54,33 @@ function unicoPorEmpresa(coluna: 'nif' | 'email') {
   }
 }
 
+/**
+ * Dados do bilhete de identidade — comuns à criação e à actualização.
+ *
+ * Só existem quando o cliente é um particular registado a partir da consulta do NIF (o NIF de
+ * uma pessoa singular é o número do BI; ver `NifRepository.consultarComDetalhe`). São todos
+ * opcionais: um cliente sem bilhete consultado é o caso normal.
+ *
+ * A data é validada aqui (ISO 8601) e não deixada para a base de dados recusar — um DATE
+ * inválido chegaria ao utilizador como um 500 que nem diz que campo falhou. `genero` e
+ * `estado_civil`, que também vêm do bilhete, já têm as suas regras mais abaixo.
+ *
+ * **Sem `.escape()`, ao contrário dos campos à volta.** São nomes e locais transcritos de um
+ * documento de identidade, e o apóstrofo faz parte deles (N'GOLA, D'ALMEIDA, N'DALATANDO).
+ * O `.escape()` grava-os como `N&#x27;GOLA`, e é isso que o ecrã mostra, porque o React já
+ * escapa ao desenhar e não desfaz o que a base de dados trouxe escapado. O frontend não tem
+ * nenhum `dangerouslySetInnerHTML`, e o texto nunca é interpolado em HTML sem escape
+ * (os emails usam `{{ }}`).
+ */
+const camposDoBilhete = {
+  naturalidade: vine.string().trim().maxLength(255).optional(),
+  nacionalidade: vine.string().trim().maxLength(255).optional(),
+  nome_pai: vine.string().trim().maxLength(255).optional(),
+  nome_mae: vine.string().trim().maxLength(255).optional(),
+  bi_data_emissao: vine.date({ formats: ['iso8601'] }).optional(),
+  bi_local_emissao: vine.string().trim().maxLength(255).optional(),
+}
+
 export const createclienteValidator = vine.compile(
   vine.object({
     // Só tipo/nome são realmente indispensáveis para registar um cliente — os restantes
@@ -83,6 +110,7 @@ export const createclienteValidator = vine.compile(
     limite_credito: vine.number().decimal([0, 12]).optional(),
     saldo: vine.number().decimal([0, 12]).optional(),
     observacao: vine.string().trim().escape().optional(),
+    ...camposDoBilhete,
     // Sem `.transform()`. O validador VALIDA; quem escreve é o repositório, que
     // sobe para o R2 e grava a URL pública — o mesmo caminho do `produto_media`.
     //
@@ -161,6 +189,7 @@ export const updateclienteValidator = vine.compile(
     limite_credito: vine.number().decimal([0, 12]).optional(),
     saldo: vine.number().decimal([0, 12]).optional(),
     observacao: vine.string().trim().escape().optional(),
+    ...camposDoBilhete,
     // Sem `.transform()`. O validador VALIDA; quem escreve é o repositório, que
     // sobe para o R2 e grava a URL pública — o mesmo caminho do `produto_media`.
     //

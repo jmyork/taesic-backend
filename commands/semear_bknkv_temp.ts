@@ -355,6 +355,8 @@ export default class SemearBknkvTemp extends BaseCommand {
       id: factura4.id,
       company_alias: this.alias,
       emitido_por_user_id: user.id,
+      // Receber pede o método e entra na caixa que `user` tem aberta (acima).
+      metodo_pagamento_id: metodoNumerario.id,
     })
     this.logger.success('Venda 4: a crédito, já recebida → Factura + Recibo')
 

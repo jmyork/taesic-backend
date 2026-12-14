@@ -36,6 +36,13 @@ export interface CreateclienteDTO {
   razao_social?: string
   nome_fantasia?: string
   nome?: string
+  // Dados do bilhete de identidade (ver cliente.ts) — todos opcionais.
+  naturalidade?: string
+  nacionalidade?: string
+  nome_pai?: string
+  nome_mae?: string
+  bi_data_emissao?: Date
+  bi_local_emissao?: string
   tipo: string
 }
 export interface ClienteQueryDTO {
@@ -105,5 +112,12 @@ export interface UpdateclienteDTO {
   razao_social?: string
   nome_fantasia?: string
   nome?: string
+  // Dados do bilhete de identidade (ver cliente.ts) — todos opcionais.
+  naturalidade?: string
+  nacionalidade?: string
+  nome_pai?: string
+  nome_mae?: string
+  bi_data_emissao?: Date
+  bi_local_emissao?: string
   tipo?: string
 }

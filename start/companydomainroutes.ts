@@ -30,15 +30,11 @@ router
             .apiOnly()
             .as('domain_produto_fornecedores') //(v)
 
-        // Tem de ser registada antes de `.resource('produtos', ...)` — caso contrário a rota
-        // genérica `GET produtos/:id` do resource intercepta `produtos/catalogo` (mesmo
-        // problema já documentado para `caixas/meu` acima).
         router
             .get('produtos/catalogo', [controllers.Produtos, 'catalogo'])
             .as('domain_produtos.catalogo')
 
-        // Mesmo motivo — antes de `.resource('produtos', ...)`, senão `GET produtos/:id`
-        // intercepta `produtos/alertas`.
+
         router
             .get('produtos/alertas', [controllers.Produtos, 'alertas'])
             .as('domain_produtos.alertas')
@@ -246,8 +242,12 @@ router
         // (4-14s). Aqui há autenticação, isolamento por empresa, timeout curto e cache
         // (ver nif_repository.ts). `:nif` é alfanumérico — a barra do path não pode
         // apanhar NIFs com caracteres estranhos.
+        //
+        // `consultarDetalhado` e não `consultar`: para um particular, devolve também o que o
+        // bilhete de identidade diz dele. A rota PÚBLICA (`api/nif/:nif`) usa `consultar` e
+        // nunca o devolve — não trocar uma pela outra.
         router
-            .get('nif/:nif', [controllers.Nif, 'consultar'])
+            .get('nif/:nif', [controllers.Nif, 'consultarDetalhado'])
             .where('nif', /^[a-zA-Z0-9]+$/)
             .as('domain_nif.consultar')
 

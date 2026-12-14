@@ -5,21 +5,20 @@ import { randomUUID } from 'node:crypto'
 import Empresa from '#models/empresa'
 import Factura from '#models/faturacao/factura'
 import MinfinSubmissao from './minfin_submissao.js'
-import type { EstadoDocumento, MotivoAnulacao, VeredictoDocumento } from '../dominio/estados.js'
+import type { EstadoDocumento, VeredictoDocumento } from '../dominio/estados.js'
 import type { TipoDocumento } from '../dominio/tipos_documento.js'
 
 /**
  * Um documento dentro de uma submissão, com o veredicto da AGT.
  *
- * ⚠️ `document_status` e `veredicto` NÃO são o mesmo campo, apesar de o
- * Blueprint chamar `documentStatus` aos dois:
+ * ⚠️ `document_status` e `veredicto` NÃO são o mesmo campo, apesar de a
+ * documentação chamar `documentStatus` aos dois:
  *
- *   document_status  o que NÓS declarámos  N | S | A | R   (1.1.2.4)
- *   veredicto        o que a AGT respondeu V | I           (1.2.3.2)
+ *   document_status  o que NÓS declarámos  N | C   (registarFactura)
+ *   veredicto        o que a AGT respondeu V | I   (obterEstado)
  *
- * Um documento pode ser `A` (anulado por nós) e `V` (validamente comunicado) ao
- * mesmo tempo — anular uma factura é uma comunicação legítima. Juntá-los numa
- * coluna só perderia essa distinção.
+ * Um documento pode ser `C` (correcção de um anterior) e `V` (validamente
+ * comunicado) ao mesmo tempo. Juntá-los numa coluna só perderia essa distinção.
  */
 export default class MinfinDocumento extends BaseModel {
   static table = 'minfin_documento'
@@ -65,12 +64,13 @@ export default class MinfinDocumento extends BaseModel {
   @column()
   declare document_type: TipoDocumento
 
-  /** O que declarámos: N, S, A ou R. */
+  /** O que declarámos: `N` (normal) ou `C` (correcção). */
   @column()
   declare document_status: EstadoDocumento
 
+  /** O documento rejeitado que este vem substituir. Faz par com `C`. */
   @column()
-  declare document_cancel_reason: MotivoAnulacao | null
+  declare rejected_document_no: string | null
 
   @column.date()
   declare document_date: DateTime

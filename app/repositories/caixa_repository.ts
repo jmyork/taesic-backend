@@ -15,10 +15,23 @@ import CaixaIsAlreadyOpenException from '#exceptions/caixa_is_already_open_excep
 import UserIsNotAPosWorkerException from '#exceptions/user_is_not_a_pos_worker_exception'
 import CaixaHasOpenVendaException from '#exceptions/caixa_has_open_venda_exception'
 import FechoDiarioRepository from './fecho_diario_repository.js'
+import {
+  STATUS_COM_DINHEIRO_RECEBIDO,
+  SQL_CAIXA_DO_PAGAMENTO,
+  soDinheiroRecebido,
+} from '../helpers/dinheiro_recebido.js'
 
 /** Estados de venda cujo `total` já reflecte dinheiro efectivamente cobrado nesta caixa —
  * 'aberta'/'cancelada' nunca têm `total` preenchido (só é calculado no fecho). */
-const STATUS_VENDA_CONTABILIZADA = ['fechada', 'reembolsada']
+const STATUS_VENDA_CONTABILIZADA = STATUS_COM_DINHEIRO_RECEBIDO
+
+/** O que entrou numa caixa por um método de pagamento ("Numerário", "TPA", ...). */
+export interface RecebidoPorMetodo {
+  metodo_pagamento_id: string
+  metodo_pagamento_nome: string
+  pagamentos_quantidade: number
+  valor_total: number
+}
 
 const CAIXA_FILTER_FIELDS: FieldSpec[] = [
   { kind: 'like', column: 'caixa.observacoes', key: 'observacoes' },
@@ -92,27 +105,39 @@ export default class caixaRepository {
      * Somar só `vendas.total` falha o crédito. O mínimo apanha os dois, porque um
      * reembolso reduz `vendas.total` e uma venda a prazo nunca teve pagamento.
      */
-    const idsDasVendas = vendasDaCaixa.map((venda) => venda.id)
-
-    let totalRecebido = 0
-
-    if (idsDasVendas.length > 0) {
-      const pagamentos = (await db
+    /*
+     * ── O dinheiro é o que ENTROU nesta caixa, não o das vendas dela ──────────────
+     *
+     * Os pagamentos vêm pela caixa ONDE ENTRARAM (`SQL_CAIXA_DO_PAGAMENTO`): a da própria
+     * venda quando o cliente pagou no acto — o caso de sempre —, ou a de quem recebeu quando
+     * uma venda a prazo foi paga depois. O quinto caso da lista acima:
+     *
+     *   venda a prazo      pagou 1.000 (hoje, nesta caixa), total 1.000
+     *     nesta caixa (a de hoje)             →  1.000
+     *     na caixa onde a venda foi feita     →      0   (fechou sem dinheiro, e continua a não ter)
+     *
+     * O mínimo continua por VENDA: um reembolso depois do recebimento reduz `vendas.total` e o
+     * dinheiro devolvido sai da gaveta onde o recebimento entrou.
+     */
+    const pagamentos = (await soDinheiroRecebido(
+      db
         .from('vendapagamento')
         .if(Boolean(trx), (q) => q.useTransaction(trx!))
-        .whereIn('venda_id', idsDasVendas)
-        .whereNull('deleted_at')
-        .groupBy('venda_id')
-        .select('venda_id')
-        .sum('valor as total')) as { venda_id: string; total: string | number | null }[]
+        .join('vendas', 'vendas.id', 'vendapagamento.venda_id')
+        .whereRaw(`${SQL_CAIXA_DO_PAGAMENTO} = ?`, [caixaId])
+    )
+      .groupBy('vendas.id', 'vendas.total')
+      .select('vendas.id as venda_id', 'vendas.total as venda_total')
+      .sum('vendapagamento.valor as pago')) as {
+      venda_id: string
+      venda_total: string | number
+      pago: string | number | null
+    }[]
 
-      const pagoPorVenda = new Map(pagamentos.map((p) => [p.venda_id, Number(p.total ?? 0)]))
-
-      totalRecebido = vendasDaCaixa.reduce((soma, venda) => {
-        const pago = pagoPorVenda.get(venda.id) ?? 0
-        return soma + Math.min(pago, Number(venda.total))
-      }, 0)
-    }
+    const totalRecebido = pagamentos.reduce(
+      (soma, p) => soma + Math.min(Number(p.pago ?? 0), Number(p.venda_total)),
+      0
+    )
 
     const registoCaixaQuery = caixa.query(trx ? { client: trx } : undefined)
     const registoCaixa = await registoCaixaQuery.where('caixa.id', caixaId).select('caixa.*').firstOrFail()
@@ -124,7 +149,136 @@ export default class caixaRepository {
     return registoCaixa
   }
 
-  paginate(page = 1, limit = 20, filter?: CaixaQueryDTO) {
+  /**
+   * Recalcula TODAS as caixas em que uma venda tem dinheiro: a caixa onde foi feita e as
+   * caixas onde os seus pagamentos entraram.
+   *
+   * Para vendas pagas no acto são a mesma, e isto equivale a `recalcularTotais(venda.caixa_id)`.
+   * Para uma venda a prazo recebida depois são duas — e um reembolso, que reduz `vendas.total`,
+   * tem de actualizar a caixa onde o dinheiro está (a de quem recebeu) e não só a da venda, que
+   * já fechou. Sem isto o reembolso deixava a caixa de hoje a declarar dinheiro já devolvido.
+   */
+  async recalcularTotaisDaVenda(vendaId: string, trx?: TransactionClientContract) {
+    const venda = await vendas
+      .query(trx ? { client: trx } : undefined)
+      .where('id', vendaId)
+      .select('id', 'caixa_id')
+      .firstOrFail()
+
+    const ids = new Set<string>()
+    if (venda.caixa_id) ids.add(venda.caixa_id)
+
+    const destinos = (await db
+      .from('vendapagamento')
+      .if(Boolean(trx), (q) => q.useTransaction(trx!))
+      .where('vendapagamento.venda_id', vendaId)
+      .whereNotNull('vendapagamento.caixa_id')
+      .distinct('vendapagamento.caixa_id')) as { caixa_id: string }[]
+
+    for (const d of destinos) ids.add(d.caixa_id)
+
+    for (const id of ids) {
+      await this.recalcularTotais(id, trx)
+    }
+  }
+
+  /**
+   * A caixa que este utilizador tem ABERTA nesta empresa, ou `null`.
+   *
+   * É onde entra o dinheiro de um recebimento: a caixa de quem o recebe, não a da venda. O
+   * mesmo critério de `vendas_repository.create()` (caixa do utilizador, aberta, da empresa) —
+   * mas sem o fecho automático de caixas de dias anteriores, que é um efeito colateral
+   * próprio de abrir/vender e não de consultar.
+   */
+  async abertaDoUtilizador(
+    userId: string | null | undefined,
+    companyAlias: string,
+    trx?: TransactionClientContract
+  ) {
+    if (!userId) return null
+
+    return caixa
+      .query(trx ? { client: trx } : undefined)
+      .join('pos', 'pos.id', 'caixa.pos_id')
+      .join('empresa', 'empresa.id', 'pos.empresa_id')
+      .where('empresa.company_alias', companyAlias)
+      .where('caixa.user_id', userId)
+      .where('caixa.status', 'Aberto')
+      .whereNull('caixa.deleted_at')
+      .orderBy('caixa.created_at', 'desc')
+      .select('caixa.*')
+      .first()
+  }
+
+  /**
+   * Acrescenta a cada caixa `recebido_por_metodo`: o dinheiro que entrou nela, método a
+   * método. É o que responde a "quanto entrou em mão e quanto pelo TPA" — o `total_caixa`
+   * sozinho soma tudo e não diz por onde.
+   *
+   * Os métodos vêm de `metodopagamento` (por empresa), nunca de uma lista fixa: o que uma
+   * empresa chama "Numerário" outra chama "Dinheiro", e o TPA pode ter o nome do banco.
+   *
+   * Uma só query para todas as caixas da página (agrupada por caixa e método), e não uma
+   * por caixa. O isolamento por empresa vem de graça: os ids são os de caixas que o
+   * chamador já obteve filtradas pela empresa.
+   *
+   * ── O que NÃO é ───────────────────────────────────────────────────────────────
+   *
+   * É dinheiro RECEBIDO (bruto), pela mesma regra do relatório por método de pagamento
+   * (`soDinheiroRecebido`). Não desconta devoluções: um reembolso reduz `vendas.total` e
+   * `total_caixa`, mas o sistema não regista por que método a devolução saiu, e inventar
+   * essa atribuição seria pior do que não a fazer. Uma venda a prazo só entra aqui quando é
+   * RECEBIDA, e na caixa de quem a recebeu (ver `SQL_CAIXA_DO_PAGAMENTO`): até lá não tem
+   * pagamento, e nunca pôs um kwanza na caixa onde foi feita.
+   */
+  async anexarRecebidoPorMetodo<T extends caixa>(caixas: T[]): Promise<T[]> {
+    if (caixas.length === 0) return caixas
+
+    // Pela caixa ONDE O DINHEIRO ENTROU (`SQL_CAIXA_DO_PAGAMENTO`), não pela da venda: o
+    // recebimento de uma venda a prazo entra na caixa de quem o recebeu.
+    const ids = caixas.map((c) => c.id)
+    const linhas = (await soDinheiroRecebido(
+      db
+        .from('vendapagamento')
+        .join('vendas', 'vendas.id', 'vendapagamento.venda_id')
+        .join('metodopagamento', 'metodopagamento.id', 'vendapagamento.metodo_pagamento_id')
+        .whereRaw(`${SQL_CAIXA_DO_PAGAMENTO} IN (${ids.map(() => '?').join(', ')})`, ids)
+    )
+      .groupByRaw(`${SQL_CAIXA_DO_PAGAMENTO}, metodopagamento.id, metodopagamento.nome`)
+      .select(
+        db.raw(`${SQL_CAIXA_DO_PAGAMENTO} AS caixa_id`),
+        'metodopagamento.id as metodo_pagamento_id',
+        'metodopagamento.nome as metodo_pagamento_nome'
+      )
+      .count('vendapagamento.id as pagamentos_quantidade')
+      .sum('vendapagamento.valor as valor_total')) as any[]
+
+    const porCaixa = new Map<string, RecebidoPorMetodo[]>()
+    for (const linha of linhas) {
+      const lista = porCaixa.get(linha.caixa_id) ?? []
+      lista.push({
+        metodo_pagamento_id: linha.metodo_pagamento_id,
+        metodo_pagamento_nome: linha.metodo_pagamento_nome,
+        pagamentos_quantidade: Number(linha.pagamentos_quantidade),
+        valor_total: Number(linha.valor_total ?? 0),
+      })
+      porCaixa.set(linha.caixa_id, lista)
+    }
+
+    for (const c of caixas) {
+      // Do maior para o menor: o método por onde mais entrou vem primeiro.
+      const recebido = (porCaixa.get(c.id) ?? []).sort((a, b) => b.valor_total - a.valor_total)
+      c.$extras.recebido_por_metodo = recebido
+      // `$extras` só chega ao JSON com `serializeExtras` definido por instância — o mesmo
+      // padrão do catálogo de produtos e das vendas. Sem isto o campo desaparecia da
+      // resposta sem erro nenhum.
+      ;(c as any).serializeExtras = () => c.$extras
+    }
+
+    return caixas
+  }
+
+  async paginate(page = 1, limit = 20, filter?: CaixaQueryDTO) {
     let query = this.applyFilters(this.baseQuery(), filter)
 
     // user_id filter
@@ -146,7 +300,9 @@ export default class caixaRepository {
         .where('user.empresa_id', filter.empresa_id)
         .where('caixa.empresa_id', filter.empresa_id)
     }
-    return query.select('caixa.*').paginate(page, limit)
+    const paginador = await query.select('caixa.*').paginate(page, limit)
+    await this.anexarRecebidoPorMetodo(paginador.all())
+    return paginador
   }
 
   async findOrFail(id: string, company_alias?: string) {
@@ -204,7 +360,13 @@ export default class caixaRepository {
     }
 
     //validar
-    const { company_alias, ...caixaData } = data
+    const { company_alias, ...dadosRecebidos } = data
+
+    // Abrir a caixa no zero é legítimo (um posto que só recebe por transferência não tem
+    // fundo de maneio), e o `valor_inicial` é opcional. A coluna já tem DEFAULT 0, mas o
+    // MySQL não devolve ao Lucid o default que aplicou no INSERT — sem isto a resposta do
+    // `POST caixas` trazia `valor_inicial: undefined` até alguém reler a caixa da BD.
+    const caixaData = { ...dadosRecebidos, valor_inicial: dadosRecebidos.valor_inicial ?? 0 }
 
     // Resolver a empresa via user.empresa_id (mesma cadeia já tratada como
     // autoritativa neste repositório, ver caixaAberto/caixaHoje acima) para a
@@ -307,6 +469,8 @@ export default class caixaRepository {
 
   async listByUser(user_id: string, filter?: CaixaQueryDTO) {
     const query = this.applyFilters(this.baseQuery().where('caixa.user_id', user_id), filter)
-    return query.select('caixa.*').paginate(filter?.page ?? 1, filter?.limit ?? 20)
+    const paginador = await query.select('caixa.*').paginate(filter?.page ?? 1, filter?.limit ?? 20)
+    await this.anexarRecebidoPorMetodo(paginador.all())
+    return paginador
   }
 }

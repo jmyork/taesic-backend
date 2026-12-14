@@ -141,4 +141,14 @@ export interface ConfirmarRecebimentoDTO {
   data_recebimento?: Date
 
   observacoes?: string
+
+  /**
+   * Como o cliente pagou. Obrigatório: é o que faz o dinheiro aparecer por método na caixa, no
+   * relatório e no dashboard. O validator exige-o do pedido; o repositório recusa a sua falta
+   * (`MetodoPagamentoInvalidoException`) para quem o chame directamente.
+   */
+  metodo_pagamento_id: string
+
+  /** Comprovativo do pagamento (nº da transferência, talão do TPA…). */
+  referencia?: string
 }

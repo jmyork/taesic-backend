@@ -38,14 +38,45 @@ export default class extends BaseSchema {
 
           table.uuid('empresa_id').notNullable()
 
-          /** "minlength": 3, "maxlength": 60, alfanumérico e contendo o ano. */
-          table.string('series_code', 60).notNullable()
+          /**
+           * O código da série — **atribuído pela AGT**, não proposto por nós.
+           *
+           * Nulo até `solicitarSerie` responder com sucesso. É a mudança mais
+           * consequente da v2 nesta tabela: na v1.5 o emissor propunha o código
+           * e a coluna nascia preenchida.
+           *
+           * A unicidade por empresa continua a valer, e o NULL não a
+           * enfraquece — no MySQL os NULL contam como distintos num índice
+           * único, o que aqui é o comportamento certo: vários pedidos ainda por
+           * atribuir podem coexistir.
+           */
+          table.string('series_code', 60).nullable()
           table.integer('series_year').notNullable()
 
-          /** FT, FR, NC, ... Uma série serve um tipo de documento só (E37). */
+          /** FT, FR, NC, GF, ... Uma série serve um tipo de documento só (E37). */
           table.string('document_type', 2).notNullable()
 
-          table.integer('first_document_number').notNullable().defaultTo(1)
+          /**
+           * `establishmentNumber` — o estabelecimento que pediu a série.
+           *
+           * Obrigatório na v2 em `solicitarSerie` e `listarSeries`, e é por ele
+           * que a AGT recusa com E48 ("estabelecimento desconhecido") e E49
+           * ("o estabelecimento da extensão não coincide com o da criação").
+           */
+          table.string('establishment_number', 200).notNullable().defaultTo('SEDE')
+
+          /** `N` (regime normal) ou `C` (contingência). */
+          table.string('contingency_indicator', 1).notNullable().defaultTo('N')
+
+          /**
+           * O intervalo de numeração que a AGT autorizou, tal como veio em
+           * `seriesFEResult`. Guardados como texto porque a documentação os
+           * devolve como texto (`"999999999999"`), e converter para inteiro
+           * perderia zeros à esquerda se algum dia os houver.
+           */
+          table.string('first_document_no', 60).nullable()
+          table.string('last_document_no', 60).nullable()
+          table.string('authorized_quantity', 30).nullable()
 
           /**
            * A (`aberta`), U (`em utilização`) ou F (`fechada`) — o estado do lado
@@ -69,6 +100,7 @@ export default class extends BaseSchema {
           table.timestamp('registada_em').nullable()
 
           /** Último documento criado na série, segundo a AGT. Só informativo. */
+          table.string('first_document_created', 60).nullable()
           table.string('last_document_created', 60).nullable()
 
           /** Erros da última tentativa de registo, em JSON. */

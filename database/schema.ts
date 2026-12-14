@@ -153,12 +153,16 @@ export class CategoriasProdutoSchema extends BaseModel {
 }
 
 export class ClienteSchema extends BaseModel {
-  static $columns = ['ativo', 'bairro', 'cidade', 'clientePaiId', 'codigoPostal', 'createdAt', 'dataNascimento', 'deletedAt', 'email', 'empresaId', 'endereco', 'estadoCivil', 'foto', 'genero', 'id', 'limiteCredito', 'logo', 'nif', 'nome', 'nomeFantasia', 'numero', 'numeroRegistro', 'observacao', 'pais', 'profissao', 'provincia', 'razaoSocial', 'saldo', 'telefone', 'telefoneSecundario', 'tipo', 'updatedAt', 'website'] as const
+  static $columns = ['ativo', 'bairro', 'biDataEmissao', 'biLocalEmissao', 'cidade', 'clientePaiId', 'codigoPostal', 'createdAt', 'dataNascimento', 'deletedAt', 'email', 'empresaId', 'endereco', 'estadoCivil', 'foto', 'genero', 'id', 'limiteCredito', 'logo', 'nacionalidade', 'naturalidade', 'nif', 'nome', 'nomeFantasia', 'nomeMae', 'nomePai', 'numero', 'numeroRegistro', 'observacao', 'pais', 'profissao', 'provincia', 'razaoSocial', 'saldo', 'telefone', 'telefoneSecundario', 'tipo', 'updatedAt', 'website'] as const
   $columns = ClienteSchema.$columns
   @column()
   declare ativo: boolean | null
   @column()
   declare bairro: string | null
+  @column.date()
+  declare biDataEmissao: DateTime | null
+  @column()
+  declare biLocalEmissao: string | null
   @column()
   declare cidade: string | null
   @column()
@@ -190,11 +194,19 @@ export class ClienteSchema extends BaseModel {
   @column()
   declare logo: string | null
   @column()
+  declare nacionalidade: string | null
+  @column()
+  declare naturalidade: string | null
+  @column()
   declare nif: string | null
   @column()
   declare nome: string | null
   @column()
   declare nomeFantasia: string | null
+  @column()
+  declare nomeMae: string | null
+  @column()
+  declare nomePai: string | null
   @column()
   declare numero: number | null
   @column()
@@ -309,8 +321,10 @@ export class DespesaSchema extends BaseModel {
 }
 
 export class EmpresaSchema extends BaseModel {
-  static $columns = ['companyAlias', 'contacto', 'createdAt', 'deletedAt', 'id', 'inadiplente', 'localizacao', 'nif', 'nome', 'onboardingConcluidoEm', 'prazoPagamentoDias', 'ramoActuacao', 'regimeIva', 'status', 'suspensaEm', 'suspensaMotivo', 'suspensaPor', 'tamanho', 'taxaIvaId', 'updatedAt', 'userId', 'verified'] as const
+  static $columns = ['codigoIsencaoIva', 'companyAlias', 'contacto', 'createdAt', 'deletedAt', 'id', 'inadiplente', 'localizacao', 'nif', 'nome', 'onboardingConcluidoEm', 'prazoPagamentoDias', 'ramoActuacao', 'regimeIva', 'status', 'suspensaEm', 'suspensaMotivo', 'suspensaPor', 'tamanho', 'taxaIvaId', 'updatedAt', 'userId', 'verified'] as const
   $columns = EmpresaSchema.$columns
+  @column()
+  declare codigoIsencaoIva: string | null
   @column()
   declare companyAlias: string | null
   @column()
@@ -573,14 +587,12 @@ export class MetodopagamentoSchema extends BaseModel {
 }
 
 export class MinfinDocumentoSchema extends BaseModel {
-  static $columns = ['createdAt', 'deletedAt', 'documentCancelReason', 'documentDate', 'documentNo', 'documentStatus', 'documentType', 'empresaId', 'errosJson', 'facturaId', 'hash', 'id', 'jwsDocumentSignature', 'submissaoId', 'updatedAt', 'veredicto'] as const
+  static $columns = ['createdAt', 'deletedAt', 'documentDate', 'documentNo', 'documentStatus', 'documentType', 'empresaId', 'errosJson', 'facturaId', 'hash', 'id', 'jwsDocumentSignature', 'rejectedDocumentNo', 'submissaoId', 'updatedAt', 'veredicto'] as const
   $columns = MinfinDocumentoSchema.$columns
   @column.dateTime({ autoCreate: true })
   declare createdAt: DateTime
   @column.dateTime()
   declare deletedAt: DateTime | null
-  @column()
-  declare documentCancelReason: string | null
   @column.date()
   declare documentDate: DateTime
   @column()
@@ -602,6 +614,8 @@ export class MinfinDocumentoSchema extends BaseModel {
   @column()
   declare jwsDocumentSignature: string | null
   @column()
+  declare rejectedDocumentNo: string | null
+  @column()
   declare submissaoId: string
   @column.dateTime({ autoCreate: true, autoUpdate: true })
   declare updatedAt: DateTime
@@ -610,8 +624,12 @@ export class MinfinDocumentoSchema extends BaseModel {
 }
 
 export class MinfinSerieSchema extends BaseModel {
-  static $columns = ['createdAt', 'deletedAt', 'documentType', 'empresaId', 'errosJson', 'firstDocumentNumber', 'id', 'invoicingMethod', 'lastDocumentCreated', 'registadaEm', 'seriesCode', 'seriesStatus', 'seriesYear', 'updatedAt'] as const
+  static $columns = ['authorizedQuantity', 'contingencyIndicator', 'createdAt', 'deletedAt', 'documentType', 'empresaId', 'errosJson', 'establishmentNumber', 'firstDocumentCreated', 'firstDocumentNo', 'id', 'invoicingMethod', 'lastDocumentCreated', 'lastDocumentNo', 'registadaEm', 'seriesCode', 'seriesStatus', 'seriesYear', 'updatedAt'] as const
   $columns = MinfinSerieSchema.$columns
+  @column()
+  declare authorizedQuantity: string | null
+  @column()
+  declare contingencyIndicator: string
   @column.dateTime({ autoCreate: true })
   declare createdAt: DateTime
   @column.dateTime()
@@ -623,17 +641,23 @@ export class MinfinSerieSchema extends BaseModel {
   @column()
   declare errosJson: string | null
   @column()
-  declare firstDocumentNumber: number
+  declare establishmentNumber: string
+  @column()
+  declare firstDocumentCreated: string | null
+  @column()
+  declare firstDocumentNo: string | null
   @column({ isPrimary: true })
   declare id: string
   @column()
   declare invoicingMethod: string | null
   @column()
   declare lastDocumentCreated: string | null
+  @column()
+  declare lastDocumentNo: string | null
   @column.dateTime()
   declare registadaEm: DateTime | null
   @column()
-  declare seriesCode: string
+  declare seriesCode: string | null
   @column()
   declare seriesStatus: string | null
   @column()
@@ -1093,8 +1117,10 @@ export class ProdutoRecomendacoeSchema extends BaseModel {
 }
 
 export class ProdutoSchema extends BaseModel {
-  static $columns = ['createdAt', 'deletedAt', 'descricao', 'disponivel', 'empresaId', 'fabricanteId', 'formatoId', 'fornecedorId', 'id', 'isService', 'marcaId', 'nome', 'numero', 'updatedAt'] as const
+  static $columns = ['classificacaoPautal', 'createdAt', 'deletedAt', 'descricao', 'disponivel', 'empresaId', 'fabricanteId', 'formatoId', 'fornecedorId', 'id', 'isService', 'marcaId', 'nome', 'numero', 'updatedAt', 'verbaSelo'] as const
   $columns = ProdutoSchema.$columns
+  @column()
+  declare classificacaoPautal: string | null
   @column.dateTime({ autoCreate: true })
   declare createdAt: DateTime
   @column.dateTime()
@@ -1123,6 +1149,8 @@ export class ProdutoSchema extends BaseModel {
   declare numero: number
   @column.dateTime({ autoCreate: true, autoUpdate: true })
   declare updatedAt: DateTime
+  @column()
+  declare verbaSelo: string | null
 }
 
 export class ProdutosReembolsoSchema extends BaseModel {
@@ -1474,8 +1502,10 @@ export class VendaItenSchema extends BaseModel {
 }
 
 export class VendapagamentoSchema extends BaseModel {
-  static $columns = ['createdAt', 'deletedAt', 'id', 'metodoPagamentoId', 'referencia', 'updatedAt', 'valor', 'vendaId'] as const
+  static $columns = ['caixaId', 'createdAt', 'deletedAt', 'id', 'metodoPagamentoId', 'referencia', 'updatedAt', 'valor', 'vendaId'] as const
   $columns = VendapagamentoSchema.$columns
+  @column()
+  declare caixaId: string | null
   @column.dateTime({ autoCreate: true })
   declare createdAt: DateTime
   @column.dateTime()

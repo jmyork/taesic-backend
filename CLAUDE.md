@@ -81,6 +81,7 @@ estender estes antes de criar scripts novos ou editar recursos à mão:**
 | `seed:qa-tenant` | `commands/seed_qa_tenant.ts` | Empresa+user Admin idempotentes para testes de UI/Playwright |
 | `empresa:clean:expired` | `commands/empresa_clean_expired.ts` | Remove empresas não activadas cujo token expirou (corrigido, ver secção 7) |
 | `estoque:check-alertas` | `commands/estoque_check_alertas.ts` | Emite `LoteValidadeProxima` para lotes perto da validade (correr via cron externo, diariamente) |
+| `minfin:sincronizar` | `minfin-integration/comandos/sincronizar_minfin.ts` | Facturação electrónica (AGT): comunica as facturas emitidas que ainda lá não estão e pergunta o veredicto das submetidas. Cross-tenant; correr via cron externo, de 5 em 5 minutos. `--etapa=envio\|estado`, `--simular` |
 | `permissao:conceder <alvo> <papeis...>` | `commands/permissao_conceder.ts` | Atribui permissões a papéis sem duplicar. `<alvo>` é um nome exacto (`domain_x.store`, cria-o se não existir) ou um recurso (`domain_x`) com `--leitura` (.index .show), `--escrita` (.store .update .destroy) ou `--tudo`. Aceita vários recursos por vírgula e `--simular` |
 | `permissao:revogar <alvo> <papeis...>` | `commands/permissao_revogar.ts` | O simétrico: retira permissões a papéis (mesmos modos). `--simular` para ver antes; `--forcar` obrigatório em `Admin`/`Platform_Admin`. Nunca apaga a permissão do catálogo nem toca noutros papéis |
 

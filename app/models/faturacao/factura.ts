@@ -9,6 +9,8 @@ import {
   TIPOS_DE_DOCUMENTO,
   referenciaDe,
 } from '../../helpers/tipos_de_documento.js'
+import { mencaoDeIsencao } from '../../../minfin-integration/dominio/isencoes.js'
+import { urlDoQrCode } from '../../../minfin-integration/qrcode/qrcode.js'
 import vendas from './vendas.js'
 
 export type { FacturaTipo }
@@ -211,6 +213,96 @@ export default class factura extends BaseModel {
   get referencia(): string | null {
     if (!this.serie || !TIPOS_DE_DOCUMENTO[this.tipo]) return null
     return referenciaDe(this.tipo, this.serie, this.numero)
+  }
+
+  /**
+   * O que o QR Code do documento impresso tem de codificar.
+   *
+   * ── Porque é que vem daqui e não se monta no impresso ────────────────────────
+   *
+   * Porque é regra fiscal, não decoração. O URL tem de ser IDÊNTICO no ecrã, na
+   * A4 e no talão de 88mm, e a única forma de o garantir é haver uma função só —
+   * `minfin-integration/qrcode/qrcode.ts`, ao lado do resto da integração. Montá-lo
+   * do outro lado daria três construções a concordar por acaso, e a que
+   * discordasse levaria o cliente a uma página do quiosque que não é a do seu
+   * documento.
+   *
+   * O detalhe que se perde ao reconstruir: os espaços do `documentNo` vão como
+   * `%20` por exigência escrita da AGT. `URLSearchParams` produz `+`, que é uma
+   * codificação válida de um espaço e não é a que eles mandam.
+   *
+   * ── Quando é nulo ────────────────────────────────────────────────────────────
+   *
+   * Sem `referencia` (documento gravado sem série) ou sem NIF do emissor — este
+   * último só quando a consulta não juntou a empresa, porque `baseQuery()` traz
+   * sempre `empresa.nif`. Nulo em vez de um URL a meio: um QR que aponta para o
+   * emissor errado é pior do que um documento sem QR, porque parece verificado.
+   *
+   * ⚠️ Este URL é derivável desde já, mas o quiosque só resolve documentos que
+   * tenham sido COMUNICADOS. Enquanto a comunicação não estiver ligada (faltam as
+   * credenciais de HTTP Basic da AGT), o código é correcto e a página do quiosque
+   * não encontra o documento.
+   */
+  @computed()
+  get qr_code_url(): string | null {
+    const nif = this.$extras.empresa_nif
+    const referencia = this.referencia
+
+    if (!nif || !referencia) return null
+
+    return urlDoQrCode(String(nif), referencia)
+  }
+
+  /**
+   * A menção legal de isenção a imprimir no documento.
+   *
+   * ── Porque é que um documento sem IVA tem de dizer alguma coisa ──────────────
+   *
+   * Porque não liquidar IVA não é ausência de informação: é uma situação fiscal
+   * ao abrigo de uma norma concreta, e o documento tem de a citar. Um impresso
+   * sem imposto e sem menção lê-se como uma factura a que faltou o IVA — que é
+   * exactamente o que um inspector procura.
+   *
+   * ── De onde vem o texto ─────────────────────────────────────────────────────
+   *
+   * Da tabela de isenções da AGT (`minfin-integration/dominio/isencoes.ts`), a
+   * MESMA que o mapeamento usa para preencher o `taxExemptionCode` que vai
+   * comunicado. Um segundo texto escrito à mão do lado do impresso poderia
+   * discordar do que foi declarado à AGT sobre o mesmo documento.
+   *
+   * ── Quando é nulo ───────────────────────────────────────────────────────────
+   *
+   * Sempre que a empresa está no regime de IVA (aí há imposto e não há isenção
+   * nenhuma para mencionar) e sempre que ninguém declarou o código. O segundo
+   * caso é deliberado e não é um defeito: os códigos não são intermutáveis —
+   * «Regime Simplificado» e «Regime de Exclusão» são situações diferentes — e
+   * escolher um por omissão imprimiria uma afirmação legal falsa em cada factura
+   * de quem estivesse na outra. Sem código, o impresso fica como está hoje.
+   *
+   * ⚠️ Derivado da empresa, e não gravado na linha como o `software_id`. A
+   * consequência a conhecer: uma empresa que mude de regime passa a reimprimir os
+   * documentos antigos com a menção nova. É aceitável porque o regime é um facto
+   * legal estável, ao contrário da versão do programa, que muda a cada entrega.
+   */
+  @computed()
+  get mencao_isencao(): string | null {
+    /*
+     * `regime_iva` chega do MySQL como 0/1 (TINYINT) e não como `true`/`false` —
+     * a mesma pedra em que `relatorios_repository.ts` já tropeçou. Um `if
+     * (!this.$extras.empresa_regime_iva)` lia `0` como falso por acaso e `'0'`
+     * como VERDADEIRO, conforme o driver; passar pelo `Number` decide isso de uma
+     * vez.
+     *
+     * `> 0` e não `=== 1`: um campo ausente dá `NaN`, e `NaN > 0` é falso — o
+     * caminho segue para a verificação do código, que nesse caso também falta, e
+     * o resultado é `null`. Sem menção é o comportamento certo quando não se sabe.
+     */
+    if (Number(this.$extras.empresa_regime_iva) > 0) return null
+
+    const codigo = this.$extras.empresa_codigo_isencao_iva
+    if (!codigo) return null
+
+    return mencaoDeIsencao(String(codigo))
   }
 
   /**

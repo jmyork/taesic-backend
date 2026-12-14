@@ -24,8 +24,18 @@ export default class extends BaseSchema {
           table.uuid('metodo_pagamento_id').nullable()
           table.decimal('valor', 22, 2).notNullable()
           table.string('referencia', 255).nullable()
+          // A caixa onde o dinheiro entrou; nulo = a caixa da própria venda (ver
+          // `..._640_alter_vendapagamento_caixa`).
+          table.uuid('caixa_id').nullable()
           table.primary(['id'])
           table.index(['deleted_at'], 'vendapagamento_deleted_at_index')
+          table.index(['caixa_id'], 'vendapagamento_caixa_id_index')
+          table
+            .foreign(['caixa_id'], 'vendapagamento_caixa_id_foreign')
+            .references(['id'])
+            .inTable('caixa')
+            .onDelete('SET NULL')
+            .onUpdate('NO ACTION')
           table
             .foreign(['metodo_pagamento_id'], 'vendapagamento_metodo_pagamento_id_foreign')
             .references(['id'])

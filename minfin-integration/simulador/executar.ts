@@ -40,7 +40,7 @@ async function principal(): Promise<number> {
 
   console.log(`\n${NEGRITO}Integração MINFIN — ${cenarios.length} cenários${FIM}`)
   console.log(
-    `${CINZA}Blueprint do Serviço de Facturação Electrónica v1.5 (AGT 4.0 / SIGT)${FIM}\n`
+    `${CINZA}API v2 — Portal do Parceiro da AGT (portaldoparceiro.minfin.gov.ao/doc-agt/doc-agt/2)${FIM}\n`
   )
 
   const falhas: Array<{ cenario: string; erro: unknown }> = []

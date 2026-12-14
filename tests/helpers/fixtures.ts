@@ -191,6 +191,16 @@ export async function createMetodoPagamento(empresa: Empresa, overrides: Partial
 }
 
 /**
+ * O que `FacturaRepository.confirmarRecebimento()` exige além do documento: quem recebe (que
+ * tem de ter uma caixa aberta) e o método de pagamento da empresa. Os testes que só querem
+ * "a factura a prazo foi paga" espalham isto no pedido em vez de repetirem três linhas.
+ */
+export async function dadosDeRecebimento(empresa: Empresa, user: { id: string }) {
+  const metodo = await createMetodoPagamento(empresa)
+  return { emitido_por_user_id: user.id, metodo_pagamento_id: metodo.id }
+}
+
+/**
  * `vendas_repository.close()` exige pelo menos um pagamento registado cujo total bata
  * certo com o total da venda (já com desconto de cupão aplicado, se houver) — sem isto,
  * `close()` rejeita com `VendaSemPagamentoException`/`VendaPagamentoIncompletoException`.

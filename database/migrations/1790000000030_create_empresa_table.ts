@@ -28,6 +28,23 @@ export default class extends BaseSchema {
           table.boolean('status').nullable().defaultTo(true)
           table.boolean('inadiplente').nullable().defaultTo(false)
           table.boolean('regime_iva').nullable().defaultTo(false)
+
+          /*
+           * O motivo legal por que esta empresa não liquida IVA — o código da
+           * tabela de isenções da AGT (`M00`, `M02`, `M04`, ...).
+           *
+           * Só faz sentido quando `regime_iva` é falso, e é o que decide a MENÇÃO
+           * que a lei obriga a imprimir no documento: um documento sem IVA tem de
+           * dizer ao abrigo de que norma é que não o tem.
+           *
+           * Anulável e SEM valor por omissão, deliberadamente. Os códigos não são
+           * intermutáveis — «Regime Simplificado» (M00) e «Regime de Exclusão»
+           * (M04) são situações fiscais diferentes — e escolher um por omissão
+           * faria toda a facturação de quem estivesse no outro sair com uma
+           * afirmação legal falsa impressa. Enquanto estiver vazio não se imprime
+           * nada, que é menos errado do que imprimir o que não se sabe.
+           */
+          table.string('codigo_isencao_iva', 3).nullable()
           table.string('company_alias', 255).nullable()
           table.string('localizacao', 255).nullable()
           table.string('contacto', 255).nullable()

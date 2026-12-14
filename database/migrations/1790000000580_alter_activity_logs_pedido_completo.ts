@@ -3,7 +3,29 @@ import { BaseSchema } from '@adonisjs/lucid/schema'
 import { temColuna, temTabela } from '../helpers/esquema.js'
 
 /**
- * O pedido e a resposta inteiros no registo de actividade.
+ * O pedido e a resposta inteiros no registo de actividade — **só para bases já criadas**.
+ *
+ * ── Porque é que isto continua a existir depois da reorganização ──────────────
+ *
+ * A `..._560` passou a criar estas colunas de raiz, para a tabela ter uma migração
+ * só e a sua forma se ler num sítio. Isso resolve a instalação NOVA e não chega às
+ * outras: a `..._560` já está `completed` em desenvolvimento, em qualidade e em
+ * produção, e uma migração registada nunca mais corre. Editá-la sem deixar isto
+ * significaria que nenhuma base existente voltava a ver estas colunas — e o
+ * `activity_logger` a escrever para colunas que lá não estão.
+ *
+ * É a tabela de convergência da §7.19.1 do CLAUDE.md, outra vez:
+ *
+ * | ponto de partida | 560 | 580 |
+ * |---|---|---|
+ * | base nova (depois de um reset) | cria a tabela COM estas colunas | não encontra nada a fazer |
+ * | dev / qualidade / produção | já registada, não corre | acrescenta as colunas |
+ *
+ * As duas rotas acabam no mesmo esquema, e é para isso que as guardas servem: nada
+ * aqui falha por já estar feito. Esta migração só se pode apagar no dia em que TODAS
+ * as bases tiverem sido recriadas — não só a de desenvolvimento.
+ *
+ * ── O que motivou as colunas ─────────────────────────────────────────────────
  *
  * A primeira versão guardava quem/o quê/quando/resultado e **não** o corpo, por duas
  * razões escritas no middleware: o corpo traz segredos, e é o que foi PEDIDO e não o

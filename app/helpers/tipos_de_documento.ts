@@ -21,9 +21,10 @@
  * por extenso, em português, no topo. Não se abrevia para caber, não se traduz e
  * não se reaproveita a chave interna (que é aproximada, não literal).
  *
- * `codigo` é o `documentType` da AGT (Blueprint v1.5, 1.1.2.4). Entra na
- * referência do documento — `FT FT2026/1` — e portanto também é visível no
- * impresso, mas como identificador e não como designação.
+ * `codigo` é o `documentType` da AGT (documentação do Portal do Parceiro, v2,
+ * serviço `registarFactura`). Entra na referência do documento — `FT FT2026/1` —
+ * e portanto também é visível no impresso, mas como identificador e não como
+ * designação.
  *
  * O resto são os invariantes que distinguem os tipos uns dos outros e que o
  * validator impõe. Estão aqui, ao lado da designação, porque são a mesma decisão:
@@ -249,8 +250,13 @@ export const TIPOS_DE_DOCUMENTO = {
    * Autofacturação: o ADQUIRENTE emite em nome do fornecedor.
    *
    * Leva numeração própria — o art.º 10.º exige-o expressamente, e é por isso que
-   * é um tipo e não um sinalizador numa factura normal. Vai à AGT com
-   * `documentStatus: 'S'` em vez de `'N'`.
+   * é um tipo e não um sinalizador numa factura normal.
+   *
+   * ⚠️ **Vai à AGT com `documentStatus: 'N'`.** Uma versão anterior deste
+   * comentário dizia `'S'`, o valor que a v1.5 reservava para a autofacturação —
+   * e a v2 tirou-o: o campo só admite `N` (normal) e `C` (correcção de documento
+   * rejeitado). O que distingue uma autofacturação na comunicação é o
+   * `documentType: 'AF'`, não o estado.
    */
   'Autofacturação': {
     codigo: 'AF',
@@ -316,12 +322,29 @@ export const TIPOS_DE_DOCUMENTO = {
     exigeContraparte: false,
   },
 
-  /** O recibo de uma factura. Liquida um documento que já existe. */
+  /**
+   * O recibo de uma factura. Liquida um documento que já existe.
+   *
+   * ⚠️ **`eRecibo: false`, e não é um engano.** A v2 da API da AGT diz, à letra,
+   * que `paymentReceipt` é "obrigatoriamente preenchido para os tipos de factura
+   * (documentType): AR - Aviso de Cobrança/Recibo, RG - Outros Recibos Emitidos"
+   * e "não é preenchido para os demais". O `RC` saiu dessa lista — na v1.5 estava
+   * lá.
+   *
+   * Continua a ser um recibo do ponto de vista do negócio (`exigeOrigem: true`:
+   * liquida um documento anterior). O que mudou é o campo por onde a informação
+   * viaja para a AGT: `lines`, não `paymentReceipt`. Com `eRecibo: true` o
+   * documento sairia com `paymentReceipt` e voltaria com E27.
+   *
+   * Fica em aberto por que campo é que a AGT espera a ligação ao documento
+   * liquidado num `RC` — provavelmente `line.referenceInfo`, mas a documentação
+   * não o diz. Ver `minfin-integration/DIVERGENCIAS.md` #V2-05.
+   */
   'Recibo': {
     codigo: 'RC',
     designacao: 'Recibo',
     categoria: 'documento_equivalente',
-    eRecibo: true,
+    eRecibo: false,
     exigeVenda: false,
     aceitaVenda: false,
     exigeOrigem: true,

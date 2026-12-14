@@ -6,6 +6,13 @@ import Vendas from '#models/faturacao/vendas'
 import FacturaVenda from '#models/faturacao/factura_venda'
 import Cliente from '#models/cliente'
 import Empresa from '#models/empresa'
+import MetodoPagamento from '#models/metodopagamento'
+import Vendapagamento from '#models/vendapagamento'
+import CaixaRepository from './caixa_repository.js'
+import RecebimentoSemVendaException from '#exceptions/recebimento_sem_venda_exception'
+import MetodoPagamentoInvalidoException from '#exceptions/metodo_pagamento_invalido_exception'
+import RecebimentoSemCaixaAbertaException from '#exceptions/recebimento_sem_caixa_aberta_exception'
+import { comunicarEmSegundoPlano } from '../../minfin-integration/servicos/comunicacao_de_facturas.js'
 import { proximoNumeroPorSerie } from '../helpers/sequencial_numero.js'
 import { identificacaoDoSoftware } from '../helpers/software_de_facturacao.js'
 import { aceitaVencimento, definicaoDe, serieDefault } from '../helpers/tipos_de_documento.js'
@@ -59,7 +66,7 @@ import DocumentoDeOrigemInvalidoException from '#exceptions/documento_de_origem_
  * utilizador. Ver `literalSql()` em `database/helpers/esquema.ts` para o mesmo
  * problema no lado das migrações.
  */
-const SQL_TEM_RECIBO = `
+export const SQL_TEM_RECIBO = `
   EXISTS (
     SELECT 1 FROM factura AS recibo
      WHERE recibo.documento_origem_id = factura.id
@@ -100,6 +107,14 @@ export default class FacturaRepository {
         'empresa.nif as empresa_nif',
         'empresa.localizacao as empresa_localizacao',
         'empresa.contacto as empresa_contacto',
+        /*
+         * O motivo legal da isenção, para o documento poder dizer ao abrigo de que
+         * norma é que não leva IVA. Chega por aqui e não por um segundo pedido
+         * porque a empresa já vem neste join — e porque a menção é conteúdo do
+         * impresso, não uma consulta à parte que quem imprime tenha de saber fazer.
+         */
+        'empresa.codigo_isencao_iva as empresa_codigo_isencao_iva',
+        'empresa.regime_iva as empresa_regime_iva',
         'user.id as vendedor_id',
         'user.username as vendedor_nome',
         'emissor.username as emitido_por_nome',
@@ -845,6 +860,36 @@ export default class FacturaRepository {
     const criada = trxExterna ? await gravar(trxExterna) : await db.transaction(gravar)
 
     /*
+     * 6. A comunicação à AGT.
+     *
+     * ── Porquê AQUI, e não em cada chamador ─────────────────────────────────
+     *
+     * Este método é o único sítio por onde um documento fiscal nasce neste
+     * sistema: o fecho da venda, a entrega, o reembolso, o aviso de cobrança e o
+     * `POST /factura` chamam todos `emitir()`. Um gancho por chamador seria
+     * quatro sítios a lembrar, e o quinto — o próximo — a esquecer. E o que se
+     * esquecia era uma venda facturada e nunca comunicada, que só se descobre
+     * numa inspecção.
+     *
+     * ── DEPOIS do commit, e sem esperar ─────────────────────────────────────
+     *
+     * `after('commit')` porque a factura pode estar a ser emitida dentro da
+     * transacção de quem chama (o fecho da venda está): comunicar antes do commit
+     * é arriscar declarar à AGT um documento que a transacção ainda vai desfazer —
+     * e a AGT não tem como o desdeclarar.
+     *
+     * Sem esperar porque o operador está a fechar uma venda ao balcão. Ver
+     * `comunicacao_de_facturas.ts`: o que corre mal fica gravado, a venda segue, e
+     * a varredura `minfin:sincronizar` volta a tentar.
+     *
+     * Desligado por omissão (`MINFIN_COMUNICAR_FACTURAS`).
+     */
+    const comunicar = () => comunicarEmSegundoPlano(data.company_alias, criada.id)
+
+    if (trxExterna) trxExterna.after('commit', comunicar)
+    else comunicar()
+
+    /*
      * Relido pelo mesmo caminho que o `GET` usa.
      *
      * `Factura.create()` devolve o model tal como foi escrito — sem os campos que
@@ -1014,19 +1059,79 @@ export default class FacturaRepository {
     const valor = Math.round((Number(factura.total) + ajuste) * 100) / 100
 
     /*
-     * `emitir()` faz o resto das verificações — que a factura não está anulada, que
-     * não tem já um recibo — e é deliberado passar por lá em vez de escrever a
-     * linha aqui: um segundo caminho de emissão seria um segundo sítio onde a
-     * numeração por série pode correr mal.
+     * ── O dinheiro tem de ir para algum lado ─────────────────────────────────────
+     *
+     * Emitir o recibo sem registar COMO e ONDE o dinheiro entrou deixava-o invisível: a venda
+     * a prazo fecha sem pagamento, por isso o recebimento não aparecia no que a caixa tem por
+     * TPA e em mão, no relatório por método, no dashboard nem no fluxo de caixa. Agora receber
+     * pede o método e lança um pagamento na caixa que quem recebe tem ABERTA — não na da
+     * venda, que semanas depois já fechou.
+     *
+     * TUDO o que pode recusar vem ANTES de emitir: um recibo é um documento fiscal numerado, e
+     * emiti-lo para depois descobrir que não há onde pôr o dinheiro era o pior sítio para
+     * falhar. O que resta falhar a seguir (recibo já emitido) desfaz-se com a transacção.
      */
-    return this.emitir({
-      company_alias: data.company_alias,
-      tipo: 'Recibo',
-      documento_origem_id: factura.id,
-      total: valor,
-      data_operacao: data.data_recebimento,
-      emitido_por_user_id: data.emitido_por_user_id ?? null,
-      observacoes: data.observacoes,
+    if (!factura.venda_id) {
+      throw new RecebimentoSemVendaException()
+    }
+
+    const metodo = data.metodo_pagamento_id
+      ? await MetodoPagamento.query()
+          .where('id', data.metodo_pagamento_id)
+          .where('empresa_id', factura.empresa_id)
+          .whereNull('deleted_at')
+          .first()
+      : null
+    if (!metodo) {
+      throw new MetodoPagamentoInvalidoException()
+    }
+
+    const caixaRepo = new CaixaRepository()
+    const caixaAberta = await caixaRepo.abertaDoUtilizador(
+      data.emitido_por_user_id,
+      data.company_alias
+    )
+    if (!caixaAberta) {
+      throw new RecebimentoSemCaixaAbertaException()
+    }
+
+    return db.transaction(async (trx) => {
+      /*
+       * `emitir()` faz o resto das verificações — que a factura não está anulada, que
+       * não tem já um recibo — e é deliberado passar por lá em vez de escrever a
+       * linha aqui: um segundo caminho de emissão seria um segundo sítio onde a
+       * numeração por série pode correr mal. Corre DENTRO desta transacção: se falhar,
+       * o pagamento nunca chega a existir; e se o pagamento falhar, o recibo desfaz-se.
+       */
+      const recibo = await this.emitir(
+        {
+          company_alias: data.company_alias,
+          tipo: 'Recibo',
+          documento_origem_id: factura.id,
+          total: valor,
+          data_operacao: data.data_recebimento,
+          emitido_por_user_id: data.emitido_por_user_id ?? null,
+          observacoes: data.observacoes,
+        },
+        trx
+      )
+
+      // Uma factura já toda creditada (valor 0) não recebe nada: não há pagamento a lançar.
+      if (valor > 0) {
+        await Vendapagamento.create(
+          {
+            venda_id: factura.venda_id!,
+            metodo_pagamento_id: metodo.id,
+            valor,
+            referencia: data.referencia ?? null,
+            caixa_id: caixaAberta.id,
+          },
+          { client: trx }
+        )
+        await caixaRepo.recalcularTotais(caixaAberta.id, trx)
+      }
+
+      return recibo
     })
   }
 

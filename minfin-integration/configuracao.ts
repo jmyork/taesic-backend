@@ -1,5 +1,5 @@
 /**
- * Configuração da integração com a facturação electrónica da AGT.
+ * Configuração da integração com a facturação electrónica da AGT (API v2).
  *
  * ── Porque é que isto não está em `start/env.ts` ──────────────────────────────
  *
@@ -17,64 +17,74 @@
 import { readFileSync } from 'node:fs'
 
 /**
- * Qual das duas grafias do documento se emite.
+ * Os dois ambientes da AGT, com os endereços publicados no Portal do Parceiro.
  *
- * - `exemplos` (omissão) — `submissionGUID`, `softwareInfoDetails`,
- *   `softwareName`/`softwareVersion`/`softwareValidationNo`.
- * - `tabelas` — `submissionId`, `softwareInfoDetail`,
- *   `productId`/`productVersion`/`softwareValidationNumber`.
- *
- * As duas estão no mesmo documento a descrever a mesma chamada. Isto é o
- * interruptor para quando a AGT disser qual vale, e é uma variável de ambiente
- * porque a resposta pode ser diferente entre o ambiente de testes e o de
- * produção deles. Ver `DIVERGENCIAS.md` #C-02.
+ * Estão no código e não no `.env` porque são endereços públicos e fixos, e
+ * porque escrevê-los à mão em cada instalação é uma oportunidade de os escrever
+ * mal. `MINFIN_BASE_URL` continua a existir para apontar a um duplo ou a um
+ * endereço novo sem esperar por um deploy.
  */
-export type Nomenclatura = 'exemplos' | 'tabelas'
+export const AMBIENTES = {
+  homologacao: 'https://sifphml.minfin.gov.ao/sigt/fe/v1',
+  producao: 'https://sifp.minfin.gov.ao/sigt/fe/v1',
+} as const
 
-/**
- * Como se envia o corpo JSON dos quatro serviços que o documento define como
- * `GET` (`obterEstado`, `listarFacturas`, `consultarFactura`, `listarSeries`).
- *
- * - `corpo-em-get` (omissão) — GET com corpo, literalmente o que o documento
- *   pede. Exige o cliente HTTP de baixo nível (`node:http`), porque o `fetch()`
- *   do Node RECUSA-SE a enviar corpo num GET: lança
- *   `TypeError: Request with GET/HEAD method cannot have body`.
- * - `post` — POST com o mesmo corpo, mais `X-HTTP-Method-Override: GET`.
- * - `query` — os campos de topo achatados na query string, sem corpo.
- *
- * Não é uma preferência de estilo: intermediários (proxies, WAFs, balanceadores)
- * descartam corpos de GET com frequência, e nesse caso a chamada chega à AGT
- * vazia e é rejeitada com um erro de estrutura que não diz porquê. Ver
- * `DIVERGENCIAS.md` #T-01.
- */
-export type EstrategiaGet = 'corpo-em-get' | 'post' | 'query'
+export type Ambiente = keyof typeof AMBIENTES
 
 export interface ConfiguracaoMinfin {
-  /** Ex.: `https://sigt.minfin.gv.ao:8443/facturaElectronica`. Sem barra final. */
+  /** Base dos endpoints, sem barra final. */
   baseUrl: string
+  /** Qual dos ambientes foi escolhido. `null` quando `MINFIN_BASE_URL` manda. */
+  ambiente: Ambiente | null
+  /**
+   * Credenciais de HTTP Basic, pedidas por email a
+   * `produtores.dfe.dcrr.agt@minfin.gov.ao`.
+   *
+   * A autenticação é `Authorization: Basic base64(utilizador:palavraPasse)` em
+   * TODAS as chamadas. Não é opcional e não tem alternativa documentada — sem
+   * isto nenhuma chamada passa do portão.
+   */
+  utilizador: string
+  palavraPasse: string
   /** NIF do contribuinte emissor. */
   nif: string
+  /** `"2.0"` na v2. */
   schemaVersion: string
   software: {
+    /** `productId`. */
     nome: string
+    /** `productVersion`. */
     versao: string
-    /** Número de certificação atribuído pela AGT ao software. */
+    /** `softwareValidationNumber`, atribuído pela AGT na certificação. */
     numeroCertificacao: string
+    /**
+     * `signatureVersion`. Obrigatório na tabela de `registarFactura`, ausente
+     * das dos outros serviços; o exemplo oficial usa `1`.
+     */
+    versaoDaAssinatura: number
   }
-  /** Chave privada do PRODUTOR de software, PEM. Assina `softwareInfo`. */
+  /**
+   * `establishmentNumber` — obrigatório em `solicitarSerie` e `listarSeries`.
+   *
+   * Conceito novo na v2: o estabelecimento/agência que pede a série. A
+   * documentação diz que "SEDE" é aceitável para testes.
+   */
+  estabelecimento: string
+  /** Chave privada do PRODUTOR de software, PEM. Gerada por nós. */
   chavePrivadaProdutor: string
-  /** Chave privada do CONTRIBUINTE emissor, PEM. Assina documentos e chamadas. */
+  /**
+   * Chave privada do CONTRIBUINTE emissor, PEM.
+   *
+   * ⚠️ Esta chave é **emitida pela AGT** e obtida na conta do contribuinte no
+   * portal — não é gerada por nós. Ver `README.md`, "Chaves: quem emite o quê".
+   */
   chavePrivadaEmissor: string
-  nomenclatura: Nomenclatura
-  estrategiaGet: EstrategiaGet
   timeoutMs: number
   /**
    * Casas decimais com que os totais são comparados às somas das linhas.
    *
-   * 2 é o que faz sentido para AOA. Existe como variável porque as regras E22 a
-   * E25 comparam números que passaram por divisões (rateio de desconto global,
-   * câmbio) e a tolerância certa é uma pergunta para a AGT, não uma constante
-   * óbvia.
+   * 2 é o que a v2 exige explicitamente (`taxPayable` e `grossTotal` são
+   * declarados com "Max 2 decimals").
    */
   casasDecimais: number
   /** Ligar o registo do pedido/resposta em `minfin_submissao`. */
@@ -168,15 +178,30 @@ function chavePem(nome: string, problemas: string[]): string {
 function ler(): ConfiguracaoMinfin {
   const problemas: string[] = []
 
-  const baseUrl = texto('MINFIN_BASE_URL')
-  if (baseUrl === undefined) {
+  const ambienteBruto = texto('MINFIN_AMBIENTE') ?? 'homologacao'
+  if (ambienteBruto !== 'homologacao' && ambienteBruto !== 'producao') {
     problemas.push(
-      'MINFIN_BASE_URL é obrigatória (o Blueprint entrega os endpoints como "http://xxx.xxx.xxx.xxx:yyyy/facturaElectronica/", por preencher).'
+      `MINFIN_AMBIENTE tem de ser "homologacao" ou "producao" (recebido: "${ambienteBruto}").`
     )
-  } else if (!/^https?:\/\//i.test(baseUrl)) {
+  }
+
+  const baseUrlExplicita = texto('MINFIN_BASE_URL')
+  if (baseUrlExplicita !== undefined && !/^https?:\/\//i.test(baseUrlExplicita)) {
     problemas.push(
-      `MINFIN_BASE_URL tem de começar por http:// ou https:// (recebido: "${baseUrl}").`
+      `MINFIN_BASE_URL tem de começar por http:// ou https:// (recebido: "${baseUrlExplicita}").`
     )
+  }
+
+  const utilizador = texto('MINFIN_UTILIZADOR')
+  const palavraPasse = texto('MINFIN_PALAVRA_PASSE')
+
+  if (utilizador === undefined) {
+    problemas.push(
+      'MINFIN_UTILIZADOR é obrigatória (credencial de HTTP Basic; pede-se por email a produtores.dfe.dcrr.agt@minfin.gov.ao).'
+    )
+  }
+  if (palavraPasse === undefined) {
+    problemas.push('MINFIN_PALAVRA_PASSE é obrigatória (credencial de HTTP Basic).')
   }
 
   const nif = texto('MINFIN_NIF')
@@ -192,45 +217,50 @@ function ler(): ConfiguracaoMinfin {
   const versao = texto('MINFIN_SOFTWARE_VERSAO')
   const certificacao = texto('MINFIN_SOFTWARE_CERTIFICACAO')
 
-  if (nome === undefined) problemas.push('MINFIN_SOFTWARE_NOME é obrigatória.')
-  if (versao === undefined) problemas.push('MINFIN_SOFTWARE_VERSAO é obrigatória.')
+  if (nome === undefined) problemas.push('MINFIN_SOFTWARE_NOME é obrigatória (productId).')
+  if (versao === undefined) problemas.push('MINFIN_SOFTWARE_VERSAO é obrigatória (productVersion).')
   if (certificacao === undefined) {
     problemas.push(
-      'MINFIN_SOFTWARE_CERTIFICACAO é obrigatória (número de certificação do software junto da AGT; sem ele a chamada devolve E07).'
+      'MINFIN_SOFTWARE_CERTIFICACAO é obrigatória (softwareValidationNumber, atribuído pela AGT na certificação; sem ele a chamada devolve E07).'
     )
+  }
+
+  const estabelecimento = texto('MINFIN_ESTABELECIMENTO')
+  if (estabelecimento === undefined) {
+    problemas.push(
+      'MINFIN_ESTABELECIMENTO é obrigatória (establishmentNumber; a documentação aceita "SEDE" em ambiente de testes).'
+    )
+  } else if (estabelecimento.length > 200) {
+    problemas.push(`MINFIN_ESTABELECIMENTO excede os 200 caracteres (${estabelecimento.length}).`)
   }
 
   const chavePrivadaProdutor = chavePem('MINFIN_CHAVE_PRODUTOR', problemas)
   const chavePrivadaEmissor = chavePem('MINFIN_CHAVE_EMISSOR', problemas)
 
-  const nomenclaturaBruta = texto('MINFIN_NOMENCLATURA') ?? 'exemplos'
-  if (nomenclaturaBruta !== 'exemplos' && nomenclaturaBruta !== 'tabelas') {
-    problemas.push(
-      `MINFIN_NOMENCLATURA tem de ser "exemplos" ou "tabelas" (recebido: "${nomenclaturaBruta}").`
-    )
-  }
-
-  const estrategiaBruta = texto('MINFIN_ESTRATEGIA_GET') ?? 'corpo-em-get'
-  if (!['corpo-em-get', 'post', 'query'].includes(estrategiaBruta)) {
-    problemas.push(
-      `MINFIN_ESTRATEGIA_GET tem de ser "corpo-em-get", "post" ou "query" (recebido: "${estrategiaBruta}").`
-    )
-  }
-
   const timeoutMs = inteiro('MINFIN_TIMEOUT_MS', 30_000, problemas)
   const casasDecimais = inteiro('MINFIN_CASAS_DECIMAIS', 2, problemas)
+  const versaoDaAssinatura = inteiro('MINFIN_VERSAO_ASSINATURA', 1, problemas)
 
   if (problemas.length > 0) throw new ConfiguracaoInvalida(problemas)
 
+  const ambiente = ambienteBruto as Ambiente
+
   return {
-    baseUrl: baseUrl!.replace(/\/+$/, ''),
+    baseUrl: (baseUrlExplicita ?? AMBIENTES[ambiente]).replace(/\/+$/, ''),
+    ambiente: baseUrlExplicita === undefined ? ambiente : null,
+    utilizador: utilizador!,
+    palavraPasse: palavraPasse!,
     nif: nif!,
-    schemaVersion: texto('MINFIN_SCHEMA_VERSION') ?? '1.0',
-    software: { nome: nome!, versao: versao!, numeroCertificacao: certificacao! },
+    schemaVersion: texto('MINFIN_SCHEMA_VERSION') ?? '2.0',
+    software: {
+      nome: nome!,
+      versao: versao!,
+      numeroCertificacao: certificacao!,
+      versaoDaAssinatura,
+    },
+    estabelecimento: estabelecimento!,
     chavePrivadaProdutor,
     chavePrivadaEmissor,
-    nomenclatura: nomenclaturaBruta as Nomenclatura,
-    estrategiaGet: estrategiaBruta as EstrategiaGet,
     timeoutMs,
     casasDecimais,
     registarPayloads: booleano('MINFIN_REGISTAR_PAYLOADS', true),
@@ -264,13 +294,20 @@ export function limparConfiguracao(): void {
  */
 export const CONFIGURACAO_DE_TESTE: ConfiguracaoMinfin = {
   baseUrl: 'http://127.0.0.1:0',
+  ambiente: null,
+  utilizador: 'teste',
+  palavraPasse: 'teste',
   nif: '5000000000',
-  schemaVersion: '1.0',
-  software: { nome: 'taesic', versao: '0.0.0', numeroCertificacao: '000000000' },
+  schemaVersion: '2.0',
+  software: {
+    nome: 'taesic',
+    versao: '0.0.0',
+    numeroCertificacao: 'C_000',
+    versaoDaAssinatura: 1,
+  },
+  estabelecimento: 'SEDE',
   chavePrivadaProdutor: '',
   chavePrivadaEmissor: '',
-  nomenclatura: 'exemplos',
-  estrategiaGet: 'corpo-em-get',
   timeoutMs: 30_000,
   casasDecimais: 2,
   registarPayloads: false,

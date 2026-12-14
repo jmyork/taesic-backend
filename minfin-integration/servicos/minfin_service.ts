@@ -3,16 +3,26 @@
  *
  * Fina de propósito, como todos os `*_service.ts` deste projecto (ver
  * `app/services/factura_service.ts`): a lógica vive no repositório, e o serviço
- * é o nome estável que o resto da aplicação chama. Quem quiser ligar a
- * facturação electrónica ao fluxo de venda importa isto, e nada mais deste
- * módulo.
+ * é o nome estável que o resto da aplicação chama.
+ *
+ * ⚠️ **Não é isto que o fluxo de venda importa.** O que a emissão de uma factura
+ * chama é `comunicacao_de_facturas.ts`, ao lado — uma função, que decide quando
+ * se comunica e nunca lança. Esta classe é a API dos sete serviços, para quem
+ * precisar de um deles em concreto (pedir uma série, reconciliar, consultar).
  */
 
+import type { DateTime } from 'luxon'
 import MinfinRepository, {
   type DocumentoASubmeter,
   type OpcoesDoRepositorio,
 } from '../repositorios/minfin_repository.js'
-import type { AccaoAdquirente, EstadoSerie } from '../dominio/estados.js'
+import type {
+  AccaoAdquirente,
+  EstadoSerie,
+  RegimeDeSerie,
+  TipoDeListagem,
+} from '../dominio/estados.js'
+import type { LinhaDeDeducao } from '../contratos/contratos.js'
 import type { TipoDocumento } from '../dominio/tipos_documento.js'
 import type { EstadoSubmissao } from '../models/minfin_submissao.js'
 import { ClienteAgt } from '../cliente/cliente_agt.js'
@@ -33,6 +43,27 @@ export default class MinfinService {
   /** Submete um lote de documentos para registo (máximo 30 por chamada). */
   registarFacturas(companyAlias: string, documentos: DocumentoASubmeter[]) {
     return this.repo.registarFacturas(companyAlias, documentos)
+  }
+
+  /**
+   * Esta factura já foi comunicada, ou está em curso?
+   *
+   * A pergunta que torna a comunicação repetível sem duplicar documentos — o
+   * gancho da emissão e a varredura de recuperação fazem-na os dois antes de
+   * submeter. Ver `comunicacao_de_facturas.ts`.
+   */
+  comunicada(facturaId: string) {
+    return this.repo.comunicada(facturaId)
+  }
+
+  /**
+   * As facturas emitidas que ainda não chegaram à AGT.
+   *
+   * ⚠️ Cross-tenant, como `sincronizarPendentes()`: é a varredura de plataforma,
+   * e não se expõe a uma rota de inquilino.
+   */
+  facturasPorComunicar(desde: DateTime, limite = 50) {
+    return this.repo.facturasPorComunicar(desde, limite)
   }
 
   /** Pergunta o veredicto de uma submissão desta empresa. */
@@ -115,13 +146,19 @@ export default class MinfinService {
     return this.repo.serieUtilizavel(companyAlias, documentType, ano)
   }
 
+  /**
+   * Pede uma série à AGT.
+   *
+   * ⚠️ Não se propõe o código: na v2 é a AGT que o atribui, e devolve-o com o
+   * intervalo de numeração autorizado.
+   */
   solicitarSerie(
     companyAlias: string,
     dados: {
-      seriesCode: string
       seriesYear: number
       documentType: TipoDocumento
-      firstDocumentNumber?: number
+      seriesContingencyIndicator?: RegimeDeSerie
+      establishmentNumber?: string
     }
   ) {
     return this.repo.solicitarSerie(companyAlias, dados)
@@ -129,7 +166,12 @@ export default class MinfinService {
 
   reconciliarSeries(
     companyAlias: string,
-    filtros: { seriesYear?: number; documentType?: TipoDocumento; seriesStatus?: EstadoSerie } = {}
+    filtros: {
+      seriesYear?: number
+      documentType?: TipoDocumento
+      seriesStatus?: EstadoSerie
+      establishmentNumber?: string
+    } = {}
   ) {
     return this.repo.reconciliarSeries(companyAlias, filtros)
   }
@@ -156,9 +198,14 @@ export default class MinfinService {
     return new ClienteAgt({ configuracao: cfg })
   }
 
-  async listarFacturasNaAgt(companyAlias: string, inicio: string, fim: string) {
+  async listarFacturasNaAgt(
+    companyAlias: string,
+    inicio: string,
+    fim: string,
+    opcoes: { tipoListagem?: TipoDeListagem; page?: number; size?: number } = {}
+  ) {
     const cliente = await this.cliente(companyAlias)
-    return cliente.listarFacturas(inicio, fim)
+    return cliente.listarFacturas(inicio, fim, opcoes)
   }
 
   async consultarFacturaNaAgt(companyAlias: string, documentNo: string) {
@@ -167,18 +214,28 @@ export default class MinfinService {
   }
 
   /**
-   * Confirmar ou rejeitar, como ADQUIRENTE, um documento emitido em nosso nome.
+   * Confirmar ou rejeitar, como ADQUIRENTE, um documento emitido em nosso nome —
+   * e, opcionalmente, declarar que parte do IVA é dedutível.
    *
    * O NIF do envelope é o de quem COMPRA — o único dos sete serviços em que isso
    * acontece. `companyAlias` é portanto a empresa COMPRADORA, e é a chave dela
    * que assina.
+   *
+   * Substitui o `confirmarRejeitarDocumento` da v1.5, que mudou de nome e de
+   * endpoint (`validarDocumento`) e ganhou os campos de dedução de IVA.
    */
-  async confirmarRejeitarDocumento(
+  async validarDocumento(
     companyAlias: string,
     documentNo: string,
-    accao: AccaoAdquirente
+    accao: AccaoAdquirente,
+    deducao: {
+      deductAllVAT?: 'AD' | 'ND' | 'LD'
+      deductibleVATLines?: LinhaDeDeducao[]
+      deductibleVATPercentage?: string
+      nonDeductibleAmount?: string
+    } = {}
   ) {
     const cliente = await this.cliente(companyAlias)
-    return cliente.confirmarRejeitarDocumento(documentNo, accao)
+    return cliente.validarDocumento(documentNo, accao, deducao)
   }
 }

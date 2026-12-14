@@ -18,11 +18,13 @@
 import { DateTime } from 'luxon'
 import db from '@adonisjs/lucid/services/db'
 import Empresa from '#models/empresa'
+import Factura from '#models/faturacao/factura'
 import { ClienteAgt, type DocumentoParaRegisto, type Resultado } from '../cliente/cliente_agt.js'
 import type { ConfiguracaoMinfin } from '../configuracao.js'
-import { resultadoEFinal } from '../dominio/estados.js'
+import { resultadoEFinal, SERIE_SUCESSO } from '../dominio/estados.js'
 import type { TipoDocumento } from '../dominio/tipos_documento.js'
-import type { EstadoSerie } from '../dominio/estados.js'
+import type { EstadoSerie, RegimeDeSerie } from '../dominio/estados.js'
+import type { RespostaSolicitarSerie } from '../contratos/contratos.js'
 import MinfinDocumento from '../models/minfin_documento.js'
 import MinfinSerie from '../models/minfin_serie.js'
 import MinfinSubmissao, { type EstadoSubmissao } from '../models/minfin_submissao.js'
@@ -155,7 +157,10 @@ export default class MinfinRepository {
     const documentos = entradas.map((e) => e.documento)
     const { pedido, avisos } = cliente.prepararRegisto(documentos)
 
-    const referencia = pedido.submissionGUID ?? pedido.submissionId!
+    // Na v2 `registarFactura` identifica-se por `submissionUUID`. É esta a chave
+    // de idempotência que impede que uma repetição depois de um timeout crie uma
+    // segunda submissão para a mesma tentativa.
+    const referencia = pedido.submissionUUID
 
     const submissao = await db.transaction(async (trx) => {
       const linha = await MinfinSubmissao.create(
@@ -183,7 +188,7 @@ export default class MinfinRepository {
             document_no: doc.documentNo,
             document_type: doc.documentType,
             document_status: doc.documentStatus,
-            document_cancel_reason: doc.documentCancelReason ?? null,
+            rejected_document_no: doc.rejectedDocumentNo ?? null,
             document_date: DateTime.fromISO(doc.documentDate),
             jws_document_signature: doc.jwsDocumentSignature,
           },
@@ -244,6 +249,101 @@ export default class MinfinRepository {
       resultado.repetivel && resultado.tipo === 'indisponivel' ? 'indisponivel' : 'recusada'
 
     await submissao.save()
+  }
+
+  /* ── O que ainda não foi comunicado ───────────────────────────────────── */
+
+  /**
+   * Esta factura já foi comunicada, ou está em curso?
+   *
+   * ── O que conta como "já comunicada" ──────────────────────────────────────
+   *
+   * Tudo menos `indisponivel`. A lista de estados diz porquê, um a um:
+   *
+   *   pendente    → saiu e não sabemos o que lhe aconteceu. Repetir às cegas
+   *                 arrisca uma segunda submissão do mesmo documento.
+   *   aceite      → está na fila deles. A varredura trata do veredicto.
+   *   concluida   → tem veredicto.
+   *   recusada    → a AGT respondeu e recusou. Repetir o MESMO conteúdo dá o
+   *                 mesmo erro; o que falta é alguém corrigir o documento.
+   *   cancelada   → decisão humana. Não se desfaz sozinha.
+   *   indisponivel → não houve resposta. É o único caso em que repetir é a
+   *                 acção certa, e é para ele que existe a recuperação.
+   */
+  async comunicada(facturaId: string): Promise<boolean> {
+    const documento = await MinfinDocumento.query()
+      .where('factura_id', facturaId)
+      .whereNull('deleted_at')
+      .whereHas('submissao', (query) =>
+        query.whereNot('estado', 'indisponivel').whereNull('deleted_at')
+      )
+      .first()
+
+    return documento !== null
+  }
+
+  /**
+   * As facturas emitidas que ainda não chegaram à AGT. A primeira metade do ciclo.
+   *
+   * ── Porque é que isto tem de existir ──────────────────────────────────────
+   *
+   * A comunicação acontece na emissão, em segundo plano. Entre a emissão e a
+   * chamada há tudo o que pode correr mal sem ninguém ver: a AGT em baixo, a rede
+   * cortada, o processo reiniciado a meio, ou a integração simplesmente ainda
+   * desligada quando o documento foi emitido.
+   *
+   * Sem esta varredura, cada um desses casos é uma factura emitida ao cliente e
+   * nunca comunicada — e ninguém fica a saber, porque o lado de dentro correu
+   * bem. A varredura é o que transforma "a comunicação falhou" em "a comunicação
+   * é para trás".
+   *
+   * ⚠️ Cross-tenant, como `pendentesDeVeredicto()`, e pela mesma razão: é uma
+   * rotina de plataforma, não uma rota de inquilino.
+   *
+   * ⚠️ `desde` não tem omissão. Ver `comunicacao_de_facturas.dataDeCorte()`: sem
+   * corte, a primeira passagem num sistema que já facturava despejava o arquivo
+   * inteiro na AGT.
+   */
+  async facturasPorComunicar(
+    desde: DateTime,
+    limite = 50
+  ): Promise<Array<{ factura_id: string; company_alias: string; referencia: string | null }>> {
+    const facturas = await Factura.query()
+      .join('empresa', 'empresa.id', 'factura.empresa_id')
+      .whereNull('factura.deleted_at')
+      /*
+       * As anuladas ficam de fora, e não é uma optimização: a v2 não tem como
+       * comunicar uma anulação em `registarFactura` (DIVERGENCIAS.md #V2-01), e o
+       * mapeamento recusa-se a produzir o documento. Incluí-las seria encher o
+       * log de recusas a dizer o que já se sabe.
+       */
+      .whereNot('factura.status', 'anulada')
+      // Sem série não há `referencia`, e é ela o `documentNo` comunicado.
+      .whereNotNull('factura.serie')
+      .where('factura.data_emissao', '>=', desde.toSQL()!)
+      .whereNotExists((q) =>
+        q
+          .from('minfin_documento')
+          .join('minfin_submissao', 'minfin_submissao.id', 'minfin_documento.submissao_id')
+          .whereRaw('minfin_documento.factura_id = factura.id')
+          .whereNull('minfin_documento.deleted_at')
+          .whereNot('minfin_submissao.estado', 'indisponivel')
+          .whereNull('minfin_submissao.deleted_at')
+      )
+      /*
+       * Mais antigas primeiro: o que está há mais tempo por comunicar é o que
+       * está mais perto de sair do prazo. Uma varredura que começasse pelas
+       * recentes deixava as atrasadas para o fim do lote, sempre.
+       */
+      .orderBy('factura.data_emissao', 'asc')
+      .select('factura.*', 'empresa.company_alias as empresa_company_alias')
+      .limit(limite)
+
+    return facturas.map((factura) => ({
+      factura_id: factura.id,
+      company_alias: factura.$extras.empresa_company_alias,
+      referencia: factura.referencia,
+    }))
   }
 
   /* ── 1.2 obterEstado ──────────────────────────────────────────────────── */
@@ -396,68 +496,77 @@ export default class MinfinRepository {
   }
 
   /**
-   * Pede uma série à AGT e grava-a.
+   * Pede uma série à AGT e grava o que ela atribuir.
    *
-   * A linha é criada (ou revivida) ANTES da chamada, com `registada_em` a nulo —
-   * e é esse nulo que impede que uma série pedida e não aceite seja usada. Só a
-   * resposta com `resultCode: 1` a preenche.
+   * ⚠️ **Não se propõe o código da série.** Na v2 é a AGT que o atribui e o
+   * devolve em `seriesFEResult`, com o intervalo de numeração autorizado. A
+   * linha nasce sem código e com `registada_em` a nulo — e é esse nulo que
+   * impede que uma série pedida e não aceite seja usada para emitir.
+   *
+   * Um pedido que já esteja pendente para a mesma combinação (ano, tipo,
+   * estabelecimento) é REUTILIZADO em vez de gerar uma linha nova: sem isso,
+   * três tentativas depois de outros tantos timeouts deixavam três linhas sem
+   * código, indistinguíveis umas das outras.
    */
   async solicitarSerie(
     companyAlias: string,
     dados: {
-      seriesCode: string
       seriesYear: number
       documentType: TipoDocumento
-      firstDocumentNumber?: number
+      seriesContingencyIndicator?: RegimeDeSerie
+      establishmentNumber?: string
     }
-  ): Promise<{
-    serie: MinfinSerie
-    resultado: Resultado<{ resultCode: number; sucesso: boolean }>
-  }> {
+  ): Promise<{ serie: MinfinSerie; resultado: Resultado<RespostaSolicitarSerie> }> {
     const empresa = await this.empresaPorAlias(companyAlias)
-    const { cliente } = await this.clienteDe(empresa)
+    const { cliente, cfg } = await this.clienteDe(empresa)
 
-    const firstDocumentNumber = dados.firstDocumentNumber ?? 1
+    const estabelecimento = dados.establishmentNumber ?? cfg.estabelecimento
+    const regime = dados.seriesContingencyIndicator ?? 'N'
 
-    /*
-     * `deleted_at` fica de fora da procura de propósito: o índice único também o
-     * ignora (ver a migração), portanto uma série apagada continua a ocupar o
-     * código. Recriá-la é levantar-lhe o `deleted_at`, como já se faz em
-     * `domain_user_papel.assign()` e em `semearPostoPadrao()`.
-     */
-    const existente = await MinfinSerie.query()
+    const pendente = await MinfinSerie.query()
       .where('empresa_id', empresa.id)
-      .where('series_code', dados.seriesCode)
+      .where('series_year', dados.seriesYear)
+      .where('document_type', dados.documentType)
+      .where('establishment_number', estabelecimento)
+      .whereNull('series_code')
+      .whereNull('deleted_at')
       .first()
 
     const serie =
-      existente ??
+      pendente ??
       (await MinfinSerie.create({
         empresa_id: empresa.id,
-        series_code: dados.seriesCode,
+        series_code: null,
         series_year: dados.seriesYear,
         document_type: dados.documentType,
-        first_document_number: firstDocumentNumber,
+        establishment_number: estabelecimento,
+        contingency_indicator: regime,
       }))
 
-    if (existente) {
-      existente.merge({
-        deletedAt: null,
-        series_year: dados.seriesYear,
-        document_type: dados.documentType,
-        first_document_number: firstDocumentNumber,
+    const resultado = await cliente.solicitarSerie({
+      seriesYear: dados.seriesYear,
+      documentType: dados.documentType,
+      seriesContingencyIndicator: regime,
+      establishmentNumber: estabelecimento,
+    })
+
+    const atribuida = resultado.ok ? resultado.dados.seriesFEResult : null
+
+    if (resultado.ok && resultado.dados.resultCode === SERIE_SUCESSO && atribuida) {
+      serie.merge({
+        series_code: atribuida.seriesCode,
+        first_document_no: atribuida.firstDocumentNo,
+        last_document_no: atribuida.lastDocumentNo,
+        authorized_quantity: String(atribuida.authorizedQuantity),
+        registada_em: DateTime.now(),
+        erros_json: null,
       })
-      await existente.save()
-    }
-
-    const resultado = await cliente.solicitarSerie({ ...dados, firstDocumentNumber })
-
-    if (resultado.ok && resultado.dados.sucesso) {
-      serie.registada_em = DateTime.now()
-      serie.erros_json = null
     } else {
-      // Um 200 com `resultCode: 0` é uma recusa, e tem de deixar a série por
-      // registar tal como uma recusa por HTTP — ver o cenário do simulador.
+      /*
+       * Um 200 com `resultCode: 0` é uma RECUSA comunicada com sucesso, e tem de
+       * deixar a série por registar tal como uma recusa por HTTP. Colapsar as
+       * duas cria séries que a AGT nunca atribuiu — e emitir nelas devolve E34.
+       */
       serie.registada_em = null
       serie.erros_json = resultado.ok
         ? JSON.stringify([
@@ -485,10 +594,15 @@ export default class MinfinRepository {
    */
   async reconciliarSeries(
     companyAlias: string,
-    filtros: { seriesYear?: number; documentType?: TipoDocumento; seriesStatus?: EstadoSerie } = {}
+    filtros: {
+      seriesYear?: number
+      documentType?: TipoDocumento
+      seriesStatus?: EstadoSerie
+      establishmentNumber?: string
+    } = {}
   ): Promise<{ actualizadas: number; novas: number; resultado: Resultado<unknown> }> {
     const empresa = await this.empresaPorAlias(companyAlias)
-    const { cliente } = await this.clienteDe(empresa)
+    const { cliente, cfg } = await this.clienteDe(empresa)
 
     const resultado = await cliente.listarSeries(filtros)
 
@@ -509,6 +623,10 @@ export default class MinfinRepository {
         linha.merge({
           series_status: info.seriesStatus ?? linha.series_status,
           invoicing_method: info.invoicingMethod ?? linha.invoicing_method,
+          contingency_indicator: info.seriesContingencyIndicator ?? linha.contingency_indicator,
+          first_document_no: info.firstDocumentApproved ?? linha.first_document_no,
+          last_document_no: info.lastDocumentApproved ?? linha.last_document_no,
+          first_document_created: info.firstDocumentCreated ?? linha.first_document_created,
           last_document_created: info.lastDocumentCreated ?? linha.last_document_created,
           // A AGT conhece-a: está registada, mesmo que o nosso pedido tenha
           // falhado ou tenha sido feito noutro sítio.
@@ -524,9 +642,13 @@ export default class MinfinRepository {
         series_code: info.seriesCode,
         series_year: info.seriesYear ?? DateTime.now().year,
         document_type: (info.documentType ?? 'FT') as TipoDocumento,
-        first_document_number: 1,
+        establishment_number: filtros.establishmentNumber ?? cfg.estabelecimento,
+        contingency_indicator: info.seriesContingencyIndicator ?? 'N',
         series_status: info.seriesStatus ?? null,
         invoicing_method: info.invoicingMethod ?? null,
+        first_document_no: info.firstDocumentApproved ?? null,
+        last_document_no: info.lastDocumentApproved ?? null,
+        first_document_created: info.firstDocumentCreated ?? null,
         last_document_created: info.lastDocumentCreated ?? null,
         registada_em: DateTime.now(),
       })

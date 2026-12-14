@@ -10,7 +10,7 @@ import Factura from '#models/faturacao/factura'
 import DocumentoSemDividaException from '#exceptions/documento_sem_divida_exception'
 import DocumentoJaPagoException from '#exceptions/documento_ja_pago_exception'
 import VendaSemDocumentoException from '#exceptions/venda_sem_documento_exception'
-import { createTenant, createCaixa, createVenda } from '../helpers/fixtures.js'
+import { createTenant, createCaixa, createVenda, dadosDeRecebimento } from '../helpers/fixtures.js'
 
 /**
  * O que a empresa tem por receber — e o que sai daí.
@@ -181,6 +181,7 @@ test.group('contas a receber — confirmar o recebimento', (group) => {
     const recibo = await repo.confirmarRecebimento({
       id: factura.id,
       company_alias: empresa.company_alias,
+      ...(await dadosDeRecebimento(empresa, user)),
     })
 
     assert.equal(recibo.tipo, 'Recibo')
@@ -214,6 +215,7 @@ test.group('contas a receber — confirmar o recebimento', (group) => {
     const recibo = await repo.confirmarRecebimento({
       id: factura.id,
       company_alias: empresa.company_alias,
+      ...(await dadosDeRecebimento(empresa, user)),
     })
 
     assert.equal(Number(recibo.total), 7500)
@@ -231,8 +233,11 @@ test.group('contas a receber — confirmar o recebimento', (group) => {
       venda_id: venda.id,
     })
 
+    const dados = await dadosDeRecebimento(empresa, user)
+
     await assert.rejects(
-      () => repo.confirmarRecebimento({ id: paga.id, company_alias: empresa.company_alias }),
+      () =>
+        repo.confirmarRecebimento({ id: paga.id, company_alias: empresa.company_alias, ...dados }),
       DocumentoSemDividaException
     )
   })
@@ -243,10 +248,16 @@ test.group('contas a receber — confirmar o recebimento', (group) => {
     const repo = new FacturaRepository()
 
     const factura = await facturaAPrazo(empresa, caixa)
-    await repo.confirmarRecebimento({ id: factura.id, company_alias: empresa.company_alias })
+    const dados = await dadosDeRecebimento(empresa, user)
+    await repo.confirmarRecebimento({ id: factura.id, company_alias: empresa.company_alias, ...dados })
 
     await assert.rejects(
-      () => repo.confirmarRecebimento({ id: factura.id, company_alias: empresa.company_alias }),
+      () =>
+        repo.confirmarRecebimento({
+          id: factura.id,
+          company_alias: empresa.company_alias,
+          ...dados,
+        }),
       DocumentoJaPagoException
     )
   })
@@ -340,6 +351,7 @@ test.group('aviso de cobrança — sete dias antes e no dia limite', (group) => 
     await new FacturaRepository().confirmarRecebimento({
       id: factura.id,
       company_alias: empresa.company_alias,
+      ...(await dadosDeRecebimento(empresa, user)),
     })
 
     const resultado = await new AvisoCobrancaRepository().emitirDevidos({

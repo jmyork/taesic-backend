@@ -12,8 +12,14 @@ export default class caixaService {
     return this.repo.open(data)
   }
 
-  show(id: string) {
-    return this.repo.findOrFail(id)
+  /**
+   * `company_alias` isola por empresa: sem ele, qualquer utilizador autenticado lia a caixa
+   * de outra empresa só por saber o id — e a caixa agora traz o que cada método recebeu.
+   */
+  async show(id: string, company_alias?: string) {
+    const caixa = await this.repo.findOrFail(id, company_alias)
+    await this.repo.anexarRecebidoPorMetodo([caixa])
+    return caixa
   }
 
   destroy(id: string, data: CloseCaixaDTO | ReOpenCaixaDTO) {

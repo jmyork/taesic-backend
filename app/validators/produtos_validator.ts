@@ -1,4 +1,5 @@
 import vine from '@vinejs/vine'
+import { classificacaoPautal, verbaDeSeloDoArtigo } from './classificacao_fiscal.js'
 import ValidatorConstraint from '../helpers/Validator.js'
 
 const fabricanteExistsValidator = new ValidatorConstraint({
@@ -92,6 +93,8 @@ export const createprodutosValidator = vine.compile(
     // .requiredWhen('is_service', '=', false)
     is_service: vine.boolean(),
     disponivel: vine.boolean().optional(),
+    classificacao_pautal: classificacaoPautal(),
+    verba_selo: verbaDeSeloDoArtigo(),
 
     preco_compra: vine.number().decimal([0, 12]).optional(),
     preco_venda: vine.number().decimal([0, 12]).optional().requiredWhen("is_service", "=", true)
@@ -163,6 +166,8 @@ export const updateprodutosValidator = vine.compile(
     // .requiredWhen('is_service', '=', false)
     is_service: vine.boolean().optional(),
     disponivel: vine.boolean().optional(),
+    classificacao_pautal: classificacaoPautal(),
+    verba_selo: verbaDeSeloDoArtigo(),
     // preços de venda e de fornecimento/produção do produto.
     preco_compra: vine.number().decimal([0, 12]).optional(),
     preco_venda: vine.number().decimal([0, 12]).optional().requiredWhen("is_service", "=", true)
@@ -215,6 +220,8 @@ export const CreateProdutoWithDetailsValidator = vine.compile(
         .requiredWhen('is_service', '=', false),
       is_service: vine.boolean(),
       disponivel: vine.boolean().optional(),
+      classificacao_pautal: classificacaoPautal(),
+      verba_selo: verbaDeSeloDoArtigo(),
       fornecedor_id: vine
         .string()
         .uuid()

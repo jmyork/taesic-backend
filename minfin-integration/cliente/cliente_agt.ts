@@ -1,8 +1,9 @@
 /**
  * `ClienteAgt` — a classe que trata da integração.
  *
- * Um objecto, sete métodos, um por serviço do Blueprint. Monta o envelope,
- * assina, valida localmente, envia, e devolve sempre a mesma forma de resultado.
+ * Um objecto, sete métodos, um por serviço com schema publicado no Portal do
+ * Parceiro da AGT (v2). Monta o envelope, assina, valida localmente, envia com
+ * autenticação Basic, e devolve sempre a mesma forma de resultado.
  *
  * ── A decisão que molda tudo o resto: isto NÃO lança por falha da AGT ─────────
  *
@@ -24,22 +25,24 @@
 import { randomUUID } from 'node:crypto'
 import { configuracao as lerConfiguracao, type ConfiguracaoMinfin } from '../configuracao.js'
 import type {
-  ConfirmRejectResult,
   Documento,
-  DocumentListResult,
-  EnvelopeComum,
-  PedidoConfirmarRejeitar,
+  EnvelopeBase,
+  LinhaDeDeducao,
   PedidoConsultarFactura,
   PedidoListarFacturas,
   PedidoListarSeries,
   PedidoObterEstado,
   PedidoRegistarFactura,
   PedidoSolicitarSerie,
-  SeriesListResult,
+  PedidoValidarDocumento,
+  RespostaConsultarFactura,
+  RespostaListarFacturas,
+  RespostaListarSeries,
+  RespostaObterEstado,
+  RespostaSolicitarSerie,
+  RespostaValidarDocumento,
   SoftwareInfo,
-  SoftwareInfoDetalhes,
-  StatusFEResult,
-  StatusResult,
+  SoftwareInfoDetalhe,
 } from '../contratos/contratos.js'
 import {
   descreverErro,
@@ -47,11 +50,15 @@ import {
   erroEhTransitorio,
   type Servico,
 } from '../dominio/codigos_erro.js'
-import type { AccaoAdquirente, EstadoSerie } from '../dominio/estados.js'
+import type {
+  AccaoAdquirente,
+  EstadoSerie,
+  RegimeDeSerie,
+  TipoDeListagem,
+} from '../dominio/estados.js'
 import type { TipoDocumento } from '../dominio/tipos_documento.js'
 import {
   JwsCompactoRs256,
-  payloadConfirmarRejeitar,
   payloadConsultarFactura,
   payloadDocumento,
   payloadListarFacturas,
@@ -59,28 +66,30 @@ import {
   payloadObterEstado,
   payloadSoftware,
   payloadSolicitarSerie,
+  payloadValidarDocumento,
   verificarComprimento,
   type EstrategiaDeAssinatura,
 } from '../assinatura/jws.js'
 import {
-  lerConfirmarRejeitar,
   lerErros,
   lerErrosDeEntrada,
+  lerEstadoDaSubmissao,
   lerFacturaConsultada,
   lerListaDeFacturas,
   lerListaDeSeries,
   lerRequestId,
   lerResultadoDaSerie,
-  lerStatusResult,
+  lerValidacaoDeDocumento,
 } from './normalizacao.js'
 import { enviar, ErroDeTransporte } from '../transporte/http.js'
 import {
-  validarConfirmarRejeitar,
   validarConsultarFactura,
   validarListarFacturas,
+  validarListarSeries,
   validarObterEstado,
   validarRegistarFactura,
   validarSolicitarSerie,
+  validarValidarDocumento,
   type Violacao,
 } from '../validacao/regras.js'
 
@@ -106,7 +115,7 @@ export type TipoDeFalhaDeChamada =
   | 'recusado'
   /** Não houve resposta: rede, timeout, serviço em baixo. Repetir mais tarde. */
   | 'indisponivel'
-  /** Houve resposta, mas não é a que o documento descreve. */
+  /** Houve resposta, mas não é a que a documentação descreve. */
   | 'resposta-invalida'
 
 export interface Sucesso<T> {
@@ -130,7 +139,7 @@ export interface Falha {
   avisos: string[]
   pedido: Record<string, unknown>
   respostaBruta: string | null
-  /** Vale a pena repetir? Verdadeiro para `indisponivel` e para erros transitórios. */
+  /** Vale a pena repetir? Verdadeiro para `indisponivel` e erros transitórios. */
   repetivel: boolean
 }
 
@@ -167,79 +176,63 @@ export class ClienteAgt {
 
   /* ── Envelope ─────────────────────────────────────────────────────────── */
 
-  private detalhesDoSoftware(): SoftwareInfoDetalhes {
-    const { nome, versao, numeroCertificacao } = this.cfg.software
+  /**
+   * `softwareInfo`.
+   *
+   * `signatureVersion` só sai onde está documentado — a tabela de
+   * `registarFactura`. Enviá-lo nos outros seis serviços seria acrescentar um
+   * campo que nenhuma tabela deles prevê, e "campo não esperado" é uma rejeição
+   * tão real como um campo em falta.
+   *
+   * De qualquer forma NUNCA entra no payload assinado: a página das assinaturas
+   * lista três campos, e acrescentar um quarto faria a assinatura deixar de
+   * verificar do outro lado.
+   */
+  private softwareInfo(avisos: string[], comVersaoDaAssinatura: boolean): SoftwareInfo {
+    const { nome, versao, numeroCertificacao, versaoDaAssinatura } = this.cfg.software
 
-    return this.cfg.nomenclatura === 'exemplos'
-      ? { softwareName: nome, softwareVersion: versao, softwareValidationNo: numeroCertificacao }
-      : { productId: nome, productVersion: versao, softwareValidationNumber: numeroCertificacao }
+    const detalhe: SoftwareInfoDetalhe = {
+      productId: nome,
+      productVersion: versao,
+      softwareValidationNumber: numeroCertificacao,
+      ...(comVersaoDaAssinatura ? { signatureVersion: versaoDaAssinatura } : {}),
+    }
+
+    const jws = this.assinatura.assinar(payloadSoftware(detalhe), this.cfg.chavePrivadaProdutor)
+    this.avisarComprimento('jwsSoftwareSignature', jws, avisos)
+
+    return { softwareInfoDetail: detalhe, jwsSoftwareSignature: jws }
   }
 
-  private softwareInfo(avisos: string[]): SoftwareInfo {
-    const detalhes = this.detalhesDoSoftware()
-    const jws = this.assinatura.assinar(payloadSoftware(detalhes), this.cfg.chavePrivadaProdutor)
-
-    this.registarAvisoDeComprimento('jwsSoftwareSignature', jws, avisos)
-
-    return this.cfg.nomenclatura === 'exemplos'
-      ? { softwareInfoDetails: detalhes, jwsSoftwareSignature: jws }
-      : { softwareInfoDetail: detalhes, jwsSoftwareSignature: jws }
-  }
-
-  private registarAvisoDeComprimento(campo: string, valor: string, avisos: string[]): void {
+  private avisarComprimento(campo: string, valor: string, avisos: string[]): void {
     const diagnostico = verificarComprimento(valor)
     if (diagnostico.aviso) avisos.push(`${campo}: ${diagnostico.aviso}`)
   }
 
-  /**
-   * O cabeçalho comum. `submissionGUID` ou `submissionId` consoante a
-   * nomenclatura configurada — nunca os dois, porque enviar os dois é a forma
-   * mais rápida de descobrir que o servidor valida "campo não esperado".
-   */
-  private envelope(avisos: string[]): EnvelopeComum {
-    const base = {
+  /** O cabeçalho que os sete serviços partilham. */
+  private envelope(avisos: string[], comVersaoDaAssinatura = false): EnvelopeBase {
+    return {
       schemaVersion: this.cfg.schemaVersion,
       taxRegistrationNumber: this.cfg.nif,
+      // Sem milissegundos: os exemplos oficiais usam as duas formas
+      // (`2025-11-04T14:30:00Z` e `2025-10-28T18:51:10.178Z`), e a mais curta é
+      // ISO 8601 válida nas duas leituras.
       submissionTimeStamp: this.relogio()
         .toISOString()
         .replace(/\.\d{3}Z$/, 'Z'),
-      softwareInfo: this.softwareInfo(avisos),
+      softwareInfo: this.softwareInfo(avisos, comVersaoDaAssinatura),
     }
-
-    return this.cfg.nomenclatura === 'exemplos'
-      ? { ...base, submissionGUID: this.gerarId() }
-      : { ...base, submissionId: this.gerarSubmissionId() }
-  }
-
-  /**
-   * `xxxxx-99999999-9999`: cinco letras, oito dígitos, quatro dígitos.
-   *
-   * O documento diz que este identificador é "fornecido pelo barramento" — ou
-   * seja, em rigor não é nosso para gerar. Geramos um que respeita o formato
-   * porque o pedido não sai sem ele e o documento não descreve como pedi-lo ao
-   * barramento. Ver `DIVERGENCIAS.md` #C-16.
-   */
-  private gerarSubmissionId(): string {
-    const letras = Array.from({ length: 5 }, () =>
-      String.fromCharCode(65 + Math.floor(Math.random() * 26))
-    ).join('')
-
-    const agora = this.relogio()
-    const data = `${agora.getFullYear()}${String(agora.getMonth() + 1).padStart(2, '0')}${String(agora.getDate()).padStart(2, '0')}`
-    const sequencia = String(Math.floor(Math.random() * 10_000)).padStart(4, '0')
-
-    return `${letras}-${data}-${sequencia}`
   }
 
   private assinarChamada(payload: Record<string, unknown>, avisos: string[]): string {
     const jws = this.assinatura.assinar(payload, this.cfg.chavePrivadaEmissor)
-    this.registarAvisoDeComprimento('jwsSignature', jws, avisos)
+    this.avisarComprimento('jwsSignature', jws, avisos)
     return jws
   }
 
   /**
-   * Assina um documento com a chave do emissor, sobre os oito campos que o
-   * Blueprint nomeia (1.1.2.4).
+   * Assina um documento com a chave do emissor, sobre os oito campos que a
+   * documentação nomeia.
    *
    * Público de propósito: quem quiser guardar a assinatura junto da factura
    * interna, ou reconstruí-la para conferir uma submissão antiga, precisa disto
@@ -251,7 +244,7 @@ export class ClienteAgt {
       this.cfg.chavePrivadaEmissor
     )
 
-    this.registarAvisoDeComprimento(`jwsDocumentSignature (${documento.documentNo})`, jws, avisos)
+    this.avisarComprimento(`jwsDocumentSignature (${documento.documentNo})`, jws, avisos)
 
     return { ...documento, jwsDocumentSignature: jws }
   }
@@ -290,11 +283,10 @@ export class ClienteAgt {
    *
    * `interpretar` só corre quando o HTTP foi 2xx — assim cada serviço só escreve
    * a leitura do caso bom, e todo o tratamento de erro (rede, timeout, 4xx, 5xx,
-   * corpo que não é o esperado) está aqui uma vez só.
+   * corpo inesperado) está aqui uma vez só.
    */
   private async chamar<T>(
     servico: Servico,
-    metodo: 'GET' | 'POST',
     pedido: Record<string, unknown>,
     avisos: string[],
     interpretar: (corpo: unknown) => T | null
@@ -303,11 +295,11 @@ export class ClienteAgt {
 
     try {
       resposta = await enviar({
-        url: `${this.cfg.baseUrl}/${servico}/`,
-        metodo,
+        // Sem barra final: os caminhos publicados no portal não a têm.
+        url: `${this.cfg.baseUrl}/${servico}`,
         corpo: pedido,
         timeoutMs: this.cfg.timeoutMs,
-        estrategiaGet: this.cfg.estrategiaGet,
+        credenciais: { utilizador: this.cfg.utilizador, palavraPasse: this.cfg.palavraPasse },
       })
     } catch (erro) {
       const transporte = erro instanceof ErroDeTransporte ? erro : null
@@ -342,6 +334,24 @@ export class ClienteAgt {
       respostaBruta: resposta.corpoBruto,
     }
 
+    if (resposta.status === 401 || resposta.status === 403) {
+      return {
+        ok: false,
+        tipo: 'recusado',
+        repetivel: false,
+        erros: [
+          {
+            codigo: 'E99',
+            descricao:
+              `O serviço recusou as credenciais (HTTP ${resposta.status}). Confirme MINFIN_UTILIZADOR e ` +
+              'MINFIN_PALAVRA_PASSE — são as credenciais de HTTP Basic pedidas por email a produtores.dfe.dcrr.agt@minfin.gov.ao.',
+            transitorio: false,
+          },
+        ],
+        ...base,
+      }
+    }
+
     if (resposta.status >= 200 && resposta.status < 300) {
       const dados = interpretar(resposta.corpo)
 
@@ -354,7 +364,7 @@ export class ClienteAgt {
             {
               codigo: 'E99',
               descricao:
-                `O serviço respondeu ${resposta.status} mas o corpo não tem a forma que o Blueprint descreve para ${servico}. ` +
+                `O serviço respondeu ${resposta.status} mas o corpo não tem a forma documentada para ${servico}. ` +
                 'A resposta completa foi guardada para diagnóstico.',
               transitorio: false,
             },
@@ -377,11 +387,11 @@ export class ClienteAgt {
   /**
    * Extrai os erros de uma resposta não-2xx.
    *
-   * Três formas possíveis, todas no documento: `errorList` de `registarFactura`
-   * (com `idError`/`documentNo`), `errorList` dos restantes (com `errorCode`), e
-   * o `errorEntry` solto das respostas 400/422/429. Nenhuma resposta traz as
-   * três, e é por isso que se tenta pela ordem do mais específico para o mais
-   * genérico.
+   * Três formas possíveis, todas na documentação: `errorList` de
+   * `registarFactura` (com `idError`/`documentNo`), `errorList` dos restantes
+   * (com `errorCode`), e o `errorEntry` solto das respostas 400/422/429. Nenhuma
+   * resposta traz as três, e é por isso que se tenta do mais específico para o
+   * mais genérico.
    */
   private erroDeResposta(
     servico: Servico,
@@ -429,7 +439,7 @@ export class ClienteAgt {
     return { erros, repetivel: erros.some((e) => e.transitorio) || status >= 500 }
   }
 
-  /* ── 1.1 registarFactura ──────────────────────────────────────────────── */
+  /* ── registarFactura ──────────────────────────────────────────────────── */
 
   /**
    * Monta o pedido sem o enviar. Público para o simulador, para os testes e para
@@ -444,7 +454,8 @@ export class ClienteAgt {
 
     return {
       pedido: {
-        ...this.envelope(avisos),
+        ...this.envelope(avisos, true),
+        submissionUUID: this.gerarId(),
         numberOfEntries: assinados.length,
         documents: assinados,
       },
@@ -453,9 +464,11 @@ export class ClienteAgt {
   }
 
   /**
-   * Submete facturas para registo. Assíncrono do lado da AGT: o `requestID` que
-   * volta não diz que as facturas são válidas, só que o pedido foi aceite. O
-   * veredicto vem de `obterEstado`.
+   * Submete documentos para registo.
+   *
+   * A chamada HTTP é síncrona, mas a VALIDAÇÃO não: a API valida só a estrutura
+   * JSON, mete o documento numa fila e devolve logo um `requestID`. O veredicto
+   * fiscal vem de `obterEstado`, mais tarde.
    */
   async registarFacturas(
     documentos: DocumentoParaRegisto[]
@@ -467,15 +480,15 @@ export class ClienteAgt {
       return this.falhaDeValidacao(violacoes, 'registarFactura', pedido as any, avisos)
     }
 
-    return this.chamar('registarFactura', 'POST', pedido as any, avisos, (corpo) => {
+    return this.chamar('registarFactura', pedido as any, avisos, (corpo) => {
       const requestID = lerRequestId(corpo)
       return requestID === null ? null : { requestID }
     })
   }
 
-  /* ── 1.2 obterEstado ──────────────────────────────────────────────────── */
+  /* ── obterEstado ──────────────────────────────────────────────────────── */
 
-  async obterEstado(requestID: string): Promise<Resultado<StatusResult>> {
+  async obterEstado(requestID: string): Promise<Resultado<RespostaObterEstado>> {
     const avisos: string[] = []
     const envelope = this.envelope(avisos)
 
@@ -492,27 +505,33 @@ export class ClienteAgt {
     if (violacoes.length > 0)
       return this.falhaDeValidacao(violacoes, 'obterEstado', pedido as any, avisos)
 
-    return this.chamar('obterEstado', 'GET', pedido as any, avisos, lerStatusResult)
+    return this.chamar('obterEstado', pedido as any, avisos, lerEstadoDaSubmissao)
   }
 
-  /* ── 1.3 listarFacturas ───────────────────────────────────────────────── */
+  /* ── listarFacturas ───────────────────────────────────────────────────── */
 
   async listarFacturas(
     queryStartDate: string,
-    queryEndDate: string
-  ): Promise<Resultado<DocumentListResult>> {
+    queryEndDate: string,
+    opcoes: { tipoListagem?: TipoDeListagem; page?: number; size?: number } = {}
+  ): Promise<Resultado<RespostaListarFacturas>> {
     const avisos: string[] = []
     const envelope = this.envelope(avisos)
 
     const pedido: PedidoListarFacturas = {
       ...envelope,
+      submissionGUID: this.gerarId(),
       queryStartDate,
       queryEndDate,
+      ...(opcoes.tipoListagem ? { tipoListagem: opcoes.tipoListagem } : {}),
+      ...(opcoes.page !== undefined ? { page: opcoes.page } : {}),
+      ...(opcoes.size !== undefined ? { size: opcoes.size } : {}),
       jwsSignature: this.assinarChamada(
         payloadListarFacturas({
           taxRegistrationNumber: envelope.taxRegistrationNumber,
           queryStartDate,
           queryEndDate,
+          page: opcoes.page,
         }),
         avisos
       ),
@@ -522,17 +541,18 @@ export class ClienteAgt {
     if (violacoes.length > 0)
       return this.falhaDeValidacao(violacoes, 'listarFacturas', pedido as any, avisos)
 
-    return this.chamar('listarFacturas', 'GET', pedido as any, avisos, lerListaDeFacturas)
+    return this.chamar('listarFacturas', pedido as any, avisos, lerListaDeFacturas)
   }
 
-  /* ── 1.4 consultarFactura ─────────────────────────────────────────────── */
+  /* ── consultarFactura ─────────────────────────────────────────────────── */
 
-  async consultarFactura(documentNo: string): Promise<Resultado<StatusFEResult>> {
+  async consultarFactura(documentNo: string): Promise<Resultado<RespostaConsultarFactura>> {
     const avisos: string[] = []
     const envelope = this.envelope(avisos)
 
     const pedido: PedidoConsultarFactura = {
       ...envelope,
+      submissionUUID: this.gerarId(),
       documentNo,
       jwsSignature: this.assinarChamada(
         payloadConsultarFactura({
@@ -547,25 +567,45 @@ export class ClienteAgt {
     if (violacoes.length > 0)
       return this.falhaDeValidacao(violacoes, 'consultarFactura', pedido as any, avisos)
 
-    return this.chamar('consultarFactura', 'GET', pedido as any, avisos, lerFacturaConsultada)
+    return this.chamar('consultarFactura', pedido as any, avisos, lerFacturaConsultada)
   }
 
-  /* ── 1.5 solicitarSerie ───────────────────────────────────────────────── */
+  /* ── solicitarSerie ───────────────────────────────────────────────────── */
 
+  /**
+   * Pede uma série de numeração.
+   *
+   * ⚠️ Não se propõe o código da série — **a AGT atribui-o** e devolve-o em
+   * `seriesFEResult.seriesCode`, com o intervalo de numeração autorizado. Quem
+   * vier da v1.5 espera o contrário.
+   */
   async solicitarSerie(dados: {
-    seriesCode: string
     seriesYear: number
     documentType: TipoDocumento
-    firstDocumentNumber: number
-  }): Promise<Resultado<{ resultCode: number; sucesso: boolean }>> {
+    /** `N` (normal) ou `C` (contingência). Omitido vale `N`. */
+    seriesContingencyIndicator?: RegimeDeSerie
+    /** Omitido, usa `MINFIN_ESTABELECIMENTO`. */
+    establishmentNumber?: string
+  }): Promise<Resultado<RespostaSolicitarSerie>> {
     const avisos: string[] = []
     const envelope = this.envelope(avisos)
 
+    const campos = {
+      seriesYear: dados.seriesYear,
+      documentType: dados.documentType,
+      establishmentNumber: dados.establishmentNumber ?? this.cfg.estabelecimento,
+      seriesContingencyIndicator: dados.seriesContingencyIndicator ?? ('N' as RegimeDeSerie),
+    }
+
     const pedido: PedidoSolicitarSerie = {
       ...envelope,
-      ...dados,
+      submissionUUID: this.gerarId(),
+      ...campos,
       jwsSignature: this.assinarChamada(
-        payloadSolicitarSerie({ taxRegistrationNumber: envelope.taxRegistrationNumber, ...dados }),
+        payloadSolicitarSerie({
+          taxRegistrationNumber: envelope.taxRegistrationNumber,
+          ...campos,
+        }),
         avisos
       ),
     }
@@ -574,16 +614,10 @@ export class ClienteAgt {
     if (violacoes.length > 0)
       return this.falhaDeValidacao(violacoes, 'solicitarSerie', pedido as any, avisos)
 
-    return this.chamar('solicitarSerie', 'POST', pedido as any, avisos, (corpo) => {
-      const resultCode = lerResultadoDaSerie(corpo)
-      // Um 200 com resultCode 0 é um INSUCESSO comunicado com sucesso. O
-      // `ok: true` diz que a chamada correu; `sucesso` diz o que ela respondeu.
-      // Confundir os dois é criar séries que a AGT nunca registou.
-      return resultCode === null ? null : { resultCode, sucesso: resultCode === 1 }
-    })
+    return this.chamar('solicitarSerie', pedido as any, avisos, lerResultadoDaSerie)
   }
 
-  /* ── 1.6 listarSeries ─────────────────────────────────────────────────── */
+  /* ── listarSeries ─────────────────────────────────────────────────────── */
 
   async listarSeries(
     filtros: {
@@ -591,46 +625,68 @@ export class ClienteAgt {
       seriesYear?: number
       documentType?: TipoDocumento
       seriesStatus?: EstadoSerie
+      establishmentNumber?: string
     } = {}
-  ): Promise<Resultado<SeriesListResult>> {
+  ): Promise<Resultado<RespostaListarSeries>> {
     const avisos: string[] = []
     const envelope = this.envelope(avisos)
+    const establishmentNumber = filtros.establishmentNumber ?? this.cfg.estabelecimento
 
     const pedido: PedidoListarSeries = {
       ...envelope,
-      ...filtros,
+      establishmentNumber,
+      ...(filtros.seriesCode ? { seriesCode: filtros.seriesCode } : {}),
+      ...(filtros.seriesYear !== undefined ? { seriesYear: filtros.seriesYear } : {}),
+      ...(filtros.documentType ? { documentType: filtros.documentType } : {}),
+      ...(filtros.seriesStatus ? { seriesStatus: filtros.seriesStatus } : {}),
       jwsSignature: this.assinarChamada(
-        payloadListarSeries({ taxRegistrationNumber: envelope.taxRegistrationNumber }),
+        payloadListarSeries({
+          taxRegistrationNumber: envelope.taxRegistrationNumber,
+          establishmentNumber,
+        }),
         avisos
       ),
     }
 
-    return this.chamar('listarSeries', 'GET', pedido as any, avisos, lerListaDeSeries)
+    const violacoes = validarListarSeries(pedido, this.cfg)
+    if (violacoes.length > 0)
+      return this.falhaDeValidacao(violacoes, 'listarSeries', pedido as any, avisos)
+
+    return this.chamar('listarSeries', pedido as any, avisos, lerListaDeSeries)
   }
 
-  /* ── 1.7 confirmarRejeitarDocumento ───────────────────────────────────── */
+  /* ── validarDocumento ─────────────────────────────────────────────────── */
 
   /**
-   * Confirmar ou rejeitar, como ADQUIRENTE, um documento emitido em nosso nome.
+   * Confirmar ou rejeitar, como ADQUIRENTE, um documento emitido em nosso nome —
+   * e, opcionalmente, declarar que parte do IVA é dedutível.
    *
    * É o único dos sete serviços em que o NIF do envelope é o de quem COMPRA, não
-   * o de quem emite. Com uma única configuração por instalação isso não se nota;
-   * numa instalação multi-empresa, o `ClienteAgt` tem de ser construído com a
-   * configuração da empresa adquirente — ver `MinfinService`.
+   * o de quem emite. Numa instalação multi-empresa, o `ClienteAgt` tem de ser
+   * construído com a configuração da empresa ADQUIRENTE — ver `MinfinService`.
+   *
+   * Substitui o `confirmarRejeitarDocumento` da v1.5.
    */
-  async confirmarRejeitarDocumento(
+  async validarDocumento(
     documentNo: string,
-    action: AccaoAdquirente
-  ): Promise<Resultado<ConfirmRejectResult>> {
+    action: AccaoAdquirente,
+    deducao: {
+      deductAllVAT?: 'AD' | 'ND' | 'LD'
+      deductibleVATLines?: LinhaDeDeducao[]
+      deductibleVATPercentage?: string
+      nonDeductibleAmount?: string
+    } = {}
+  ): Promise<Resultado<RespostaValidarDocumento>> {
     const avisos: string[] = []
     const envelope = this.envelope(avisos)
 
-    const pedido: PedidoConfirmarRejeitar = {
+    const pedido: PedidoValidarDocumento = {
       ...envelope,
       documentNo,
       action,
+      ...deducao,
       jwsSignature: this.assinarChamada(
-        payloadConfirmarRejeitar({
+        payloadValidarDocumento({
           taxRegistrationNumber: envelope.taxRegistrationNumber,
           documentNo,
         }),
@@ -638,17 +694,11 @@ export class ClienteAgt {
       ),
     }
 
-    const violacoes = validarConfirmarRejeitar(pedido, this.cfg)
+    const violacoes = validarValidarDocumento(pedido, this.cfg)
     if (violacoes.length > 0) {
-      return this.falhaDeValidacao(violacoes, 'confirmarRejeitarDocumento', pedido as any, avisos)
+      return this.falhaDeValidacao(violacoes, 'validarDocumento', pedido as any, avisos)
     }
 
-    return this.chamar(
-      'confirmarRejeitarDocumento',
-      'POST',
-      pedido as any,
-      avisos,
-      lerConfirmarRejeitar
-    )
+    return this.chamar('validarDocumento', pedido as any, avisos, lerValidacaoDeDocumento)
   }
 }

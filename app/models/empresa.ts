@@ -46,6 +46,23 @@ export default class Empresa extends BaseModel {
   @column()
   declare regime_iva: boolean
 
+  /**
+   * O motivo legal por que esta empresa não liquida IVA — um código da tabela de
+   * isenções da AGT (`M00`, `M02`, `M04`, ...).
+   *
+   * Só relevante quando `regime_iva` é falso. É daqui que sai a menção que a lei
+   * obriga a imprimir no documento: um documento sem IVA tem de dizer ao abrigo
+   * de que norma é que não o tem, e o texto de cada código está em
+   * `minfin-integration/dominio/isencoes.ts`.
+   *
+   * Nulo enquanto ninguém o declarar, e nesse caso o impresso não diz nada. É de
+   * propósito: «Regime Simplificado» e «Regime de Exclusão» são situações fiscais
+   * diferentes, e assumir uma delas imprimiria uma afirmação legal falsa em cada
+   * factura de quem estivesse na outra.
+   */
+  @column()
+  declare codigo_isencao_iva: string | null
+
   /** Só relevante quando `regime_iva` — decide a taxa usada no cálculo de "IVA
    * liquidado" nos relatórios (`relatorios_repository.ts`). */
   @column()

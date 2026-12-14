@@ -33,6 +33,18 @@ export interface CreateprodutosDTO {
   is_service: boolean
   // só relevante para serviços — ver comentário no model `produtos.ts`.
   disponivel?: boolean
+  /**
+   * A posição pautal do artigo, que dá a taxa de Imposto Especial de Consumo.
+   * Ver `minfin-integration/dominio/taxas_iec.ts`.
+   *
+   * Omitida, o artigo sai só com IVA — que é o comportamento de sempre.
+   */
+  classificacao_pautal?: string | null
+  /**
+   * A verba do Imposto de Selo do artigo. Ver `taxas_selo.ts`.
+   * Omitida, como acima: só IVA.
+   */
+  verba_selo?: string | null
   company_alias?: string
   // para o caso de ser um serviço
   user_id?: string
@@ -49,6 +61,18 @@ export interface UpdateprodutosDTO {
   nome?: string | undefined
   // is_service?: boolean | undefined
   disponivel?: boolean | undefined
+  /**
+   * A posição pautal do artigo, que dá a taxa de Imposto Especial de Consumo.
+   * Ver `minfin-integration/dominio/taxas_iec.ts`.
+   *
+   * Omitida, o artigo sai só com IVA — que é o comportamento de sempre.
+   */
+  classificacao_pautal?: string | null
+  /**
+   * A verba do Imposto de Selo do artigo. Ver `taxas_selo.ts`.
+   * Omitida, como acima: só IVA.
+   */
+  verba_selo?: string | null
   deleted_at?: Date | undefined
 
   // para o caso de ser um serviço

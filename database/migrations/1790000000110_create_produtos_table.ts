@@ -29,6 +29,27 @@ export default class extends BaseSchema {
           table.uuid('marca_id').nullable()
           table.uuid('fornecedor_id').nullable()
           table.boolean('disponivel').nullable().defaultTo(true)
+
+          /*
+           * ── A classificação fiscal do artigo ─────────────────────────────
+           *
+           * O IVA é da EMPRESA (regime + taxa). Estes dois são do ARTIGO, e é
+           * por isso que vivem aqui: uma cerveja paga IEC e um caderno não,
+           * na mesma loja e na mesma factura.
+           *
+           * `classificacao_pautal` — a posição pautal, que dá a taxa de IEC
+           * (`minfin-integration/dominio/taxas_iec.ts`, 117 posições).
+           * `verba_selo` — a verba do Imposto de Selo, quando o artigo a tem
+           * (`taxas_selo.ts`, 108 verbas).
+           *
+           * **Anuláveis e sem valor por omissão**, como manda a §7.20 — e aqui
+           * o NULL tem significado próprio: «este artigo não está classificado»,
+           * e o documento sai só com IVA, exactamente como saía antes. Um
+           * default faria toda a loja passar a declarar um imposto que ninguém
+           * escolheu.
+           */
+          table.string('classificacao_pautal', 12).nullable()
+          table.string('verba_selo', 10).nullable()
           table.integer('numero').notNullable()
           table.primary(['id'])
           table.index(['deleted_at'], 'produtos_deleted_at_index')

@@ -1,35 +1,46 @@
 # minfin-integration
 
 Integração com os serviços de **facturação electrónica da AGT** (Administração
-Geral Tributária de Angola), segundo o *Blueprint do Serviço de Facturação
-Electrónica* **v1.5** — projecto AGT 4.0 / SIGT.
+Geral Tributária de Angola), alinhada com a **API v2** publicada no Portal do
+Parceiro:
+
+<https://portaldoparceiro.minfin.gov.ao/doc-agt/doc-agt/2/>
 
 Todo o módulo vive nesta pasta. Fora dela existem **quatro linhas de registo**, e
-nenhuma contém lógica de integração — estão listadas no fim, em
+nenhuma contém lógica de integração — estão listadas em
 [Pontos de registo](#pontos-de-registo).
+
+> ⚠️ **A primeira versão deste módulo foi escrita contra o PDF "Blueprint v1.5".**
+> A documentação do portal é a v2 e diverge dele em pontos estruturais — endpoints,
+> autenticação, nomes de campos, tipos de documento, formato das séries. Tudo o que
+> mudou está em [`DIVERGENCIAS.md`](./DIVERGENCIAS.md), Parte 1, numerado `#V2-xx`.
+> Quem vier do PDF antigo deve ler essa parte antes de tocar em código.
 
 ---
 
-## Estado: pronto a ligar, **por ligar**
+## Estado: **ligado**, à espera das credenciais
 
-O Blueprint entrega os endpoints assim:
+O que existe e está verificado a correr: montar o envelope, assinar em JWS
+compacto RS256, validar as regras de negócio verificáveis localmente, serializar,
+autenticar em HTTP Basic, atravessar um socket, ler a resposta nas várias formas
+que a documentação descreve, classificar cada modo de falha, e gravar tudo.
+**172 testes** nesta suite, contra um servidor que finge ser a AGT, mais 6 em
+`tests/functional/minfin_comunicacao.spec.ts` para o que é SQL.
 
-```
-Testes:    http://xxx.xxx.xxx.xxx:yyyy/facturaElectronica/registarFactura/
-Produção:  http://xxx.xxx.xxx.xxx:yyyy/facturaElectronica/registarFactura/
-```
+E, desde agora, o módulo está **ligado ao fluxo de facturação**: cada documento
+emitido por `factura_repository.emitir()` — que é o único sítio por onde um
+documento nasce neste sistema — é comunicado à AGT em segundo plano, e o que
+falhar é recuperado pela varredura. Ver [Ligar ao fluxo de venda](#ligar-ao-fluxo-de-venda).
 
-Sem endereço, sem porta, sem certificado, sem mecanismo de autenticação descrito,
-e sem número de certificação de software. **Não é possível fazer uma única chamada
-real hoje.**
+⚠️ **Está ligado e DESLIGADO por omissão.** `MINFIN_COMUNICAR_FACTURAS=false` é o
+estado de fábrica, e não é hesitação: sem as credenciais da AGT, ligar isto só
+produziria uma submissão recusada por cada venda.
 
-O que ESTÁ feito e verificado a correr: montar o envelope, assinar, validar as 20
-regras de negócio verificáveis localmente, serializar, atravessar um socket, ler a
-resposta nas duas formas que o documento descreve, classificar cada modo de falha,
-e gravar tudo. **112 testes**, contra um servidor que finge ser a AGT.
+O que falta continua a ser do lado deles: **as credenciais**. A autenticação é
+HTTP Basic com um utilizador e uma palavra-passe que a AGT entrega por email,
+depois de um pedido formal. Sem isso, todas as chamadas param no 401.
 
-O que falta para produção está em [O que falta](#o-que-falta-para-produção), e as
-perguntas a fazer à AGT estão em [`DIVERGENCIAS.md`](./DIVERGENCIAS.md).
+A lista completa do que falta está em [O que falta](#o-que-falta-para-produção).
 
 ---
 
@@ -40,10 +51,10 @@ perguntas a fazer à AGT estão em [`DIVERGENCIAS.md`](./DIVERGENCIAS.md).
 npx tsx minfin-integration/simulador/executar.ts
 
 # Só um grupo
-npx tsx minfin-integration/simulador/executar.ts Rede
+npx tsx minfin-integration/simulador/executar.ts "Alinhamento v2"
 npx tsx minfin-integration/simulador/executar.ts Falhas
 
-# O mesmo, dentro do Japa
+# O mesmo, dentro do Japa, mais os testes de carregamento e de migrações
 node ace test minfin
 ```
 
@@ -57,30 +68,36 @@ vezes garantiria que as duas versões divergem.
 ```
 minfin-integration/
 ├── configuracao.ts          lê o ambiente, valida, falha com mensagens úteis
-├── dominio/                 o vocabulário do Blueprint
-│   ├── tipos_documento.ts     FT, FR, NC, RC... e quais levam recibo em vez de linhas
-│   ├── estados.ts            documentStatus, resultCode, seriesStatus, acções
-│   ├── impostos.ts           IVA/IS/IEC/NS, códigos, retenções na fonte
-│   ├── isencoes_iva.ts       anexo 2.4 — os 38 códigos M** e a menção legal de cada
-│   └── codigos_erro.ts       E01–E99, indexados POR SERVIÇO (ver DIVERGENCIAS #C-04)
+├── dominio/                 o vocabulário da API
+│   ├── tipos_documento.ts     os 18 documentType, e quais levam recibo
+│   ├── estados.ts            documentStatus, resultCode, aceitação do adquirente...
+│   ├── operacoes.ts          operationType — obrigatório na v2, sem tabela publicada
+│   ├── impostos.ts           IVA/IS/IEC/CEOC/NS, códigos, retenções
+│   ├── isencoes.ts           M** (IVA), S01–S03 (IS), I01–I16 (IEC)
+│   └── codigos_erro.ts       E01–E99, indexados POR SERVIÇO
 ├── contratos/contratos.ts   as formas JSON dos sete serviços
 ├── validacao/
 │   ├── formatos.ts          predicados de formato e aritmética de dinheiro
-│   └── regras.ts            as regras E01–E43 verificáveis antes de a chamada sair
-├── assinatura/jws.ts        as três assinaturas, como estratégia substituível
-├── transporte/http.ts       GET com corpo, timeouts, as três estratégias
+│   ├── rotulos.ts           nomes de negócio dos campos, para as mensagens
+│   └── regras.ts            as regras E01–E49 verificáveis antes de a chamada sair
+├── assinatura/jws.ts        as três assinaturas, JWS compacto RS256
+├── transporte/http.ts       POST com HTTP Basic, timeouts em dois níveis
+├── qrcode/qrcode.ts         o URL do QR Code obrigatório no documento impresso
 ├── cliente/
 │   ├── cliente_agt.ts       ← A CLASSE. Sete métodos, um por serviço
-│   └── normalizacao.ts      lê as respostas nas duas grafias do documento
-├── mapeamento/              factura interna → document da AGT (converte IVA incluído)
+│   └── normalizacao.ts      lê as respostas nas várias grafias da documentação
+├── mapeamento/              factura interna → document (converte IVA incluído)
 ├── models/                  minfin_submissao, minfin_documento, minfin_serie
-├── migrations/              as três tabelas, re-executáveis (regra 7.19)
+├── migrations/              as três tabelas + a conversão para v2
 ├── repositorios/
-│   ├── credenciais.ts       de quem é a chave que assina (ver #D-01)
+│   ├── credenciais.ts       de quem é a chave que assina
 │   └── minfin_repository.ts a ponte entre o cliente e a base de dados
-├── servicos/minfin_service.ts   a fachada — é isto que o resto da aplicação importa
+├── servicos/
+│   ├── minfin_service.ts    a fachada — os sete serviços, para quem os quiser
+│   └── comunicacao_de_facturas.ts  o gancho: quando se comunica, com que opções,
+│                            e o que acontece quando falha
 ├── comandos/                a varredura periódica (node ace minfin:sincronizar)
-├── simulador/               um servidor que finge ser a AGT + 82 cenários
+├── simulador/               um servidor que finge ser a AGT + 112 cenários
 ├── testes/                  as specs do Japa
 └── DIVERGENCIAS.md          ⚠️ LEIA ISTO antes de falar com a AGT
 ```
@@ -105,17 +122,17 @@ if (r.ok) {
 }
 ```
 
-Sete métodos, um por serviço:
+Sete métodos, um por serviço. **Todos POST**, em `<host>/sigt/fe/v1/<serviço>`:
 
-| método | serviço | tipo |
-|---|---|---|
-| `registarFacturas(documentos)` | `registarFactura` | POST, **assíncrono** |
-| `obterEstado(requestID)` | `obterEstado` | GET |
-| `listarFacturas(inicio, fim)` | `listarFacturas` | GET |
-| `consultarFactura(documentNo)` | `consultarFactura` | GET |
-| `solicitarSerie({...})` | `solicitarSerie` | POST |
-| `listarSeries({...})` | `listarSeries` | GET |
-| `confirmarRejeitarDocumento(documentNo, 'C'\|'R')` | `confirmarRejeitarDocumento` | POST |
+| método | serviço |
+|---|---|
+| `registarFacturas(documentos)` | `registarFactura` — validação **diferida** |
+| `obterEstado(requestID)` | `obterEstado` |
+| `listarFacturas(inicio, fim, { tipoListagem, page, size })` | `listarFacturas` |
+| `consultarFactura(documentNo)` | `consultarFactura` |
+| `solicitarSerie({ seriesYear, documentType, ... })` | `solicitarSerie` |
+| `listarSeries({ ... })` | `listarSeries` |
+| `validarDocumento(documentNo, 'C'\|'R', deducao)` | `validarDocumento` |
 
 ### A decisão que molda tudo: isto **não lança** por falha da AGT
 
@@ -134,31 +151,35 @@ e assinatura pedida sem chave.
 
 ## O fluxo, e porque é que ele tem duas metades
 
-`registarFactura` é **assíncrono**. A chamada devolve um `requestID` e mais nada:
+`registarFactura` é **assíncrono do lado deles**: a chamada HTTP responde já, mas
+a API valida só a estrutura JSON, mete o documento numa fila e devolve um
+`requestID`. O veredicto fiscal vem depois.
 
 ```
-1. registarFacturas([...])  →  requestID          (a chamada acabou; não se sabe nada)
+1. registarFacturas([...])  →  requestID          (aceite; não se sabe se é válida)
                                     ↓
-2.                          ...horas depois...
+2.                          ...mais tarde...
                                     ↓
-3. obterEstado(requestID)   →  resultCode 8       (ainda a processar — voltar mais tarde)
+3. obterEstado(requestID)   →  resultCode 8       (ainda em processamento)
    obterEstado(requestID)   →  resultCode 0/1/2   (agora sim: V ou I, documento a documento)
 ```
 
-**A AGT não avisa ninguém.** Não há callback, não há webhook, não há nada no
-Blueprint que aponte para o nosso lado. Alguém tem de perguntar — e é isso que
-`node ace minfin:sincronizar` faz:
+**A AGT não avisa ninguém.** A página do modelo assíncrono diz que a notificação
+por callback está prevista, mas não existe. Alguém tem de perguntar — e é isso que
+`node ace minfin:sincronizar` faz, na sua segunda metade:
 
 ```bash
-node ace minfin:sincronizar              # a varredura
-node ace minfin:sincronizar --simular    # o que seria consultado, sem chamar
+node ace minfin:sincronizar              # comunicar o que falta + perguntar veredictos
+node ace minfin:sincronizar --simular    # o que faria, sem chamar
 node ace minfin:sincronizar --limite=200
 ```
 
+(A primeira metade — comunicar o que a emissão não conseguiu enviar — está em
+[A segunda oportunidade](#a-segunda-oportunidade).)
+
 Por cron externo, como `estoque:check-alertas`. De cinco em cinco minutos é um
 ponto de partida; quem decide o ritmo real é a coluna `proxima_consulta_em` de cada
-submissão (recuo exponencial até uma hora), e a varredura só toca nas vencidas —
-correr mais vezes não faz mais chamadas à AGT.
+submissão (recuo exponencial até uma hora), e a varredura só toca nas vencidas.
 
 **Sem esta varredura, cada submissão fica "aceite" para sempre e ninguém sabe se as
 facturas passaram.** Não é um relatório em falta: é a diferença entre ter facturado
@@ -170,27 +191,43 @@ e ter facturado validamente.
 
 ```bash
 # ── Obrigatórias ─────────────────────────────────────────────────────────────
-MINFIN_BASE_URL=https://sigt.minfin.gv.ao:8443/facturaElectronica
-MINFIN_NIF=5000000000
-MINFIN_SOFTWARE_NOME=taesic
-MINFIN_SOFTWARE_VERSAO=1.0.0
-MINFIN_SOFTWARE_CERTIFICACAO=123456789      # atribuído pela AGT; sem ele → E07
+MINFIN_AMBIENTE=homologacao          # homologacao | producao — decide o endereço
+MINFIN_UTILIZADOR=...                # HTTP Basic, pedido por email à AGT
+MINFIN_PALAVRA_PASSE=...
+MINFIN_NIF=5001636863
+MINFIN_SOFTWARE_NOME=taesic          # productId
+MINFIN_SOFTWARE_VERSAO=1.0.0         # productVersion
+MINFIN_SOFTWARE_CERTIFICACAO=C_134   # softwareValidationNumber; sem ele → E07
+MINFIN_ESTABELECIMENTO=SEDE          # establishmentNumber (séries)
 
 # Chaves privadas em PEM. Cada uma aceita o PEM literal ou <NOME>_FILE com um caminho.
 MINFIN_CHAVE_PRODUTOR_FILE=/etc/taesic/minfin/produtor.pem
 MINFIN_CHAVE_EMISSOR_FILE=/etc/taesic/minfin/emissor.pem
 
+# ── Ligar ao fluxo de facturação ─────────────────────────────────────────────
+MINFIN_COMUNICAR_FACTURAS=false      # comunicar cada documento no acto da emissão
+MINFIN_COMUNICAR_DESDE=              # AAAA-MM-DD; sem ela a recuperação não corre
+MINFIN_EAC_CODE=47730                # eacCode, 5 caracteres. Opcional
+MINFIN_TIPO_OPERACAO=TB              # operationType das linhas. Opcional (#V2-03)
+
 # ── Opcionais ────────────────────────────────────────────────────────────────
-MINFIN_SCHEMA_VERSION=1.0
-MINFIN_NOMENCLATURA=exemplos          # exemplos | tabelas       — DIVERGENCIAS #C-02
-MINFIN_ESTRATEGIA_GET=corpo-em-get    # corpo-em-get | post | query — #T-01
+MINFIN_BASE_URL=                     # sobrepõe MINFIN_AMBIENTE (duplo, endereço novo)
+MINFIN_SCHEMA_VERSION=2.0
+MINFIN_VERSAO_ASSINATURA=1           # signatureVersion
 MINFIN_TIMEOUT_MS=30000
 MINFIN_CASAS_DECIMAIS=2
-MINFIN_REGISTAR_PAYLOADS=true         # ⚠️ guarda pedidos e respostas na BD
+MINFIN_REGISTAR_PAYLOADS=true        # ⚠️ guarda pedidos e respostas na BD
 ```
 
-**Nenhuma tem valor por omissão perigoso.** O módulo recusa-se a arrancar sem as
-obrigatórias, e a mensagem diz exactamente quais faltam e porquê.
+Os endereços não se escrevem à mão — estão no código, porque são públicos e fixos:
+
+| ambiente | endereço |
+|---|---|
+| `homologacao` | `https://sifphml.minfin.gov.ao/sigt/fe/v1` |
+| `producao` | `https://sifp.minfin.gov.ao/sigt/fe/v1` |
+
+**Nenhuma variável tem valor por omissão perigoso.** O módulo recusa-se a arrancar
+sem as obrigatórias, e a mensagem diz exactamente quais faltam e porquê.
 
 ⚠️ `MINFIN_REGISTAR_PAYLOADS=true` grava o pedido completo em
 `minfin_submissao.pedido_json` — incluindo as assinaturas e os dados fiscais dos
@@ -203,13 +240,17 @@ A configuração é validada na primeira utilização, não na importação. Par
 validada no arranque da aplicação, acrescente a `start/env.ts`:
 
 ```ts
+MINFIN_AMBIENTE: Env.schema.enum.optional(['homologacao', 'producao'] as const),
 MINFIN_BASE_URL: Env.schema.string.optional(),
+MINFIN_UTILIZADOR: Env.schema.string.optional(),
+MINFIN_PALAVRA_PASSE: Env.schema.string.optional(),
 MINFIN_NIF: Env.schema.string.optional(),
 MINFIN_SOFTWARE_NOME: Env.schema.string.optional(),
 MINFIN_SOFTWARE_VERSAO: Env.schema.string.optional(),
 MINFIN_SOFTWARE_CERTIFICACAO: Env.schema.string.optional(),
-MINFIN_NOMENCLATURA: Env.schema.enum.optional(['exemplos', 'tabelas'] as const),
-MINFIN_ESTRATEGIA_GET: Env.schema.enum.optional(['corpo-em-get', 'post', 'query'] as const),
+MINFIN_ESTABELECIMENTO: Env.schema.string.optional(),
+MINFIN_SCHEMA_VERSION: Env.schema.string.optional(),
+MINFIN_VERSAO_ASSINATURA: Env.schema.number.optional(),
 MINFIN_TIMEOUT_MS: Env.schema.number.optional(),
 MINFIN_CASAS_DECIMAIS: Env.schema.number.optional(),
 MINFIN_REGISTAR_PAYLOADS: Env.schema.boolean.optional(),
@@ -219,82 +260,36 @@ Nada no módulo muda com isso.
 
 ---
 
-## O simulador
+## Chaves: quem emite o quê
 
-`simulador/servidor_agt_simulado.ts` é um servidor HTTP que responde aos sete
-serviços com as formas e os modos de falha do documento. Existe porque, sem ele,
-tudo isto seria "deve funcionar" — e este projecto tem uma regra escrita contra
-isso (CLAUDE.md, secção 1).
+A página "Gestão de Certificados e Chaves" do portal responde a isto, e a
+distinção é estrutural:
 
-Cenários disponíveis: `sucesso`, `sucesso-forma-de-exemplo` (a outra grafia do
-documento), `erro-de-validacao` (400 com `errorList`), `nif-diferente` (422 E95),
-`prematura` (422 E97), `em-processamento` (422 E96), `demasiadas-solicitacoes`
-(429 E98), `erro-de-estrutura` (400 E96), `avaria` (500), `corpo-nao-json`,
-`sem-resposta` (timeout).
-
-Mais `ciclosDeProcessamento`, que modela a validação diferida: quantas chamadas a
-`obterEstado` respondem `resultCode: 8` antes de o veredicto sair.
-
-O servidor **regista o que recebeu**, incluindo `trouxeCorpo` — a pergunta que
-justifica metade do ficheiro do transporte (ver `DIVERGENCIAS.md` #T-01).
-
-### Bugs que os cenários já apanharam
-
-Não é decoração. Ao correr os cenários pela primeira vez, três falharam:
-
-1. **`errorEntry` como objecto único.** As tabelas de saída do documento dizem
-   "Object errorEntry" no singular para os 400/422/429, enquanto 1.1.3 diz "array
-   errorList" para o 400 do `registarFactura`. A normalização só aceitava arrays —
-   e os cinco erros de chamada (E94–E98) chegavam todos como "E99, sem detalhe".
-2. **Um corpo sem códigos de erro inventava um erro** de código e descrição vazios,
-   pelo caminho de recurso que passa o corpo inteiro ao leitor de erros.
-3. Um cenário meu mal construído (um total negativo, que era recusado por E02 antes
-   de a regra que eu queria exercitar chegar a correr).
-
-Os dois primeiros estão corrigidos e têm cenário próprio a fixá-los.
-
----
-
-## O que falta para produção
-
-| # | o quê | quem responde |
+| chave | quem a gera | onde se obtém |
 |---|---|---|
-| 🚫 | **Endereços, esquema e certificado** dos ambientes de testes e produção | AGT |
-| 🚫 | **Como se autentica** — o documento diz "autenticação e autorização, com criptografia" e não descreve nenhum mecanismo. Não há `Authorization` em nenhum exemplo | AGT |
-| 🚫 | **Número de certificação do software** | AGT (processo de certificação) |
-| 🚫 | **Formato exacto das assinaturas** e o que significam os 256 caracteres (`DIVERGENCIAS.md` #C-03) | AGT |
-| 🚫 | **Qual das duas grafias** vale (#C-02) — a resposta errada faz todas as chamadas falharem | AGT |
-| 🚫 | **Onde vivem as chaves privadas dos inquilinos** (#D-01) | decisão interna |
-| ⚠️ | Confirmar que o ambiente deles aceita GET com corpo (#T-01) | AGT |
-| ⚠️ | Ritmo mínimo entre chamadas a `obterEstado` (#RN-05) | AGT |
-| ⚠️ | Confirmar o sentido crédito/débito das linhas (#RN-01) | AGT |
-| ⚠️ | Correr as migrações — **ainda não foram executadas** (não havia MySQL disponível) | interno |
+| **produtor de software** (`jwsSoftwareSignature`) | **nós** — o par é gerado localmente e a privada nunca sai daqui | a pública é submetida à AGT no registo do software |
+| **contribuinte** (`jwsDocumentSignature`, `jwsSignature`) | **a AGT** | na conta do contribuinte no portal |
 
----
+RSA, 2048 bits no mínimo (4096 recomendado), PEM. Uma chave comprometida revoga-se
+no portal; documentos já processados continuam válidos, submissões novas com a
+chave revogada são recusadas.
 
-## Multi-inquilino: por decidir
+### Multi-inquilino: por decidir
 
-O Blueprint distingue duas chaves privadas:
+Este backend é um SaaS multi-inquilino, e cada `empresa` é um contribuinte
+**diferente**, com a sua chave — emitida pela AGT e descarregada do portal. Uma
+única `MINFIN_CHAVE_EMISSOR` no ambiente serve uma instalação de um só
+contribuinte, e assinaria as facturas de todos os inquilinos com a chave de um.
 
-- **`jwsSoftwareSignature`** → chave do **produtor de software**. É nossa, é uma só.
-- **`jwsDocumentSignature`** e **`jwsSignature`** → chave do **emissor**, o
-  contribuinte que factura.
-
-Este backend é um SaaS multi-inquilino: cada `empresa` é um contribuinte
-**diferente**, com o seu NIF e a sua chave. Uma única `MINFIN_CHAVE_EMISSOR` no
-ambiente serve uma instalação de um só contribuinte — e assinaria as facturas de
-todos os inquilinos com a chave de um deles.
-
-**Isto não foi resolvido a adivinhar.** Guardar chaves privadas de terceiros exige
-decisões que não são técnicas: onde ficam (coluna cifrada? KMS? HSM?), quem as pode
-ler, como se rodam, e o que acontece quando uma expira a meio de um dia de
-facturação. E exige saber como a AGT as entrega — o documento não diz.
+**Isto não foi resolvido a adivinhar.** Onde as chaves ficam guardadas (coluna
+cifrada? KMS? HSM?), quem as pode ler e como se rodam são decisões que não são
+técnicas.
 
 O que existe é a fronteira: `repositorios/credenciais.ts` define a interface, e a
 implementação por omissão (`CredenciaisDoAmbiente`) **recusa-se a assinar** em nome
-de um contribuinte diferente do configurado, com a mensagem a dizer o que falta.
-Falha alto em vez de assinar com a chave errada — que não daria erro nenhum e
-atribuiria a facturação de uma empresa a outra.
+de um contribuinte diferente do configurado. Falha alto em vez de assinar com a
+chave errada — que não daria erro nenhum e atribuiria a facturação de uma empresa
+a outra.
 
 Para ligar, implemente `ResolvedorDeCredenciais` e passe-o ao serviço:
 
@@ -306,37 +301,107 @@ new MinfinService({ credenciais: new MinhasCredenciais() })
 
 ## Ligar ao fluxo de venda
 
-**Nada neste módulo está ligado ao fluxo de facturação existente.** É deliberado:
-ligar `factura_repository.emitir()` a isto muda o comportamento de um caminho que
-já está em produção, e essa é uma decisão a tomar com os endereços na mão.
-
-Quando for para ligar, o caminho é:
+**Está ligado.** `servicos/comunicacao_de_facturas.ts` é o gancho, e
+`app/repositories/factura_repository.ts` é o único sítio que o chama:
 
 ```ts
-import MinfinService from './minfin-integration/servicos/minfin_service.js'
-import { facturaParaDocumento } from './minfin-integration/mapeamento/factura_para_documento.js'
+// factura_repository.emitir(), depois de a linha estar gravada
+const comunicar = () => comunicarEmSegundoPlano(data.company_alias, criada.id)
 
-const { documento, avisos } = await facturaParaDocumento(factura.id, companyAlias, {
-  serie: 'FT12025',       // série JÁ registada na AGT — ver solicitarSerie
-  eacCode: '47730',
-})
-
-const { submissao, resultado } = await new MinfinService().registarFacturas(companyAlias, [
-  { documento, factura_id: factura.id },
-])
+if (trxExterna) trxExterna.after('commit', comunicar)
+else comunicar()
 ```
 
-Três coisas a saber antes:
+Três decisões, e cada uma responde a uma forma de isto correr mal:
 
-1. **Uma série tem de estar registada na AGT antes do primeiro documento** (E34).
-   `MinfinService.solicitarSerie()` e `serieUtilizavel()`.
-2. **Os preços deste sistema incluem IVA** e os da AGT não. O mapeamento converte,
-   e avisa quando o total comunicado difere do total interno por arredondamento
-   (`DIVERGENCIAS.md` #D-02).
-3. **A submissão é gravada ANTES de sair.** Se o processo morrer entre o envio e a
-   resposta, fica rasto da tentativa e do `submissionGUID` usado — senão a repetição
-   gera um identificador novo, a AGT vê duas submissões das mesmas facturas, e a
-   segunda volta com E09 para todas.
+| decisão | porquê |
+|---|---|
+| **No repositório, não em cada chamador** | O fecho da venda, a entrega, o reembolso, o aviso de cobrança e o `POST /factura` chamam todos `emitir()`. Um gancho por chamador seria quatro sítios a lembrar e o quinto a esquecer — e o que se esquecia era uma venda facturada e nunca comunicada |
+| **Depois do `commit`** | A factura é emitida DENTRO da transacção de quem chama (o fecho da venda está). Comunicar antes é arriscar declarar à AGT um documento que a transacção ainda vai desfazer — e a AGT não tem como o desdeclarar |
+| **Sem esperar pela resposta** | O timeout são 30 segundos, e do outro lado do balcão está uma fila. O veredicto é assíncrono do lado deles de qualquer maneira: esperar não traz a resposta que interessa, só atrasa a venda |
+
+**A comunicação nunca pára uma venda.** É a decisão de
+[não lançar](#a-decisão-que-molda-tudo-isto-não-lança-por-falha-da-agt) levada
+até ao fim do caminho: uma AGT em baixo, um certificado por renovar ou uma chave
+em falta não podem transformar-se num documento por emitir. O documento é
+obrigatório quando a operação acontece; a comunicação tem segunda oportunidade, a
+venda não tem.
+
+### A segunda oportunidade
+
+Entre a emissão e a chamada há tudo o que pode correr mal sem ninguém ver: a AGT
+em baixo, a rede cortada, o processo reiniciado a meio, a integração ainda
+desligada quando o documento saiu. Cada um desses casos é uma factura entregue ao
+cliente e nunca comunicada — e o lado de dentro correu bem, portanto ninguém fica
+a saber.
+
+Por isso `minfin:sincronizar` tem agora **duas metades**: envia o que falta, e só
+depois pergunta o veredicto do que já lá está. `facturasPorComunicar()` procura
+facturas emitidas sem submissão — e trata `indisponivel` (não houve resposta) como
+"por comunicar", que é o único estado em que repetir é a acção certa.
+
+```bash
+node ace minfin:sincronizar                 # as duas metades
+node ace minfin:sincronizar --etapa=envio   # só comunicar o que falta
+node ace minfin:sincronizar --etapa=estado  # só perguntar veredictos
+node ace minfin:sincronizar --simular       # o que faria, sem chamar a AGT
+```
+
+### Os dois interruptores
+
+| variável | omissão | o que faz |
+|---|---|---|
+| `MINFIN_COMUNICAR_FACTURAS` | `false` | Liga a comunicação. Desligada, a emissão é exactamente o que era |
+| `MINFIN_COMUNICAR_DESDE` | **nenhuma** | A data a partir da qual uma factura emitida conta para a recuperação |
+
+⚠️ `MINFIN_COMUNICAR_DESDE` não tem omissão de propósito, e é a decisão mais
+consequente do gancho. A recuperação procura facturas emitidas e não comunicadas;
+num sistema que já facturou durante meses sem esta integração, isso é o **arquivo
+inteiro** — e a primeira passagem do cron despejaria meses de documentos na AGT,
+todos com data de emissão passada, todos fora do prazo. Não há como desfazer. Sem
+a data, a recuperação não corre e escreve porquê; a comunicação na emissão, que só
+vê documentos novos, corre na mesma.
+
+Quatro coisas a saber:
+
+1. **O `documentNo` é `factura.referencia`** (`FT FT2026/14`) — a mesma cadeia que
+   foi impressa. O mapeamento vai buscá-la ao model, não a reconstrói: duas formas
+   de a escrever divergem, e no dia em que divergissem a AGT conheceria o documento
+   por um identificador diferente daquele que o cliente tem na mão.
+2. **Uma série tem de estar registada na AGT antes do primeiro documento** (E34).
+   Na v2 é a AGT que atribui o código — `MinfinService.solicitarSerie()` devolve-o.
+3. **Os preços deste sistema incluem IVA** e os da AGT não. O mapeamento converte,
+   e avisa quando o total comunicado difere do total interno por arredondamento.
+4. **A submissão é gravada ANTES de sair.** Se o processo morrer entre o envio e a
+   resposta, fica rasto da tentativa e do `submissionUUID` usado — senão a
+   repetição gera um identificador novo e a AGT vê duas submissões das mesmas
+   facturas.
+
+O mapeamento **recusa-se** a produzir um documento em três casos, em vez de
+adivinhar: factura sem série, factura anulada (a v2 não tem como o comunicar em
+`registarFactura` — ver `DIVERGENCIAS.md` #V2-01), e tipo que exige documento de
+origem sem o ter.
+
+---
+
+## QR Code
+
+Requisito novo na v2, e o único que se materializa em papel:
+
+```ts
+import { urlDoQrCode } from './minfin-integration/qrcode/qrcode.js'
+
+urlDoQrCode(empresa.nif, factura.referencia)
+// https://quiosqueagt.minfin.gov.ao/facturacao-eletronica/consultar-fe?emissor=5001636863&document=FT%20FT2026%2F14
+```
+
+O backend produz o **conteúdo**; desenhar a imagem é do frontend. As exigências de
+desenho (QR Model 2, versão 4, correcção M, PNG 350×350, logótipo da AGT a ocupar
+menos de 20% da área) estão exportadas em `ESPECIFICACAO_DO_QR` para não terem de
+ser procuradas na documentação.
+
+⚠️ Os espaços do `documentNo` vão como `%20` — regra escrita. `URLSearchParams`
+produz `+`, que é uma codificação válida de um espaço e **não** é o que a AGT manda.
 
 ---
 
@@ -352,9 +417,18 @@ Três tabelas, todas com prefixo `minfin_`, isoladas por `empresa_id`:
 
 As migrações são **re-executáveis** (perguntam ao `information_schema` antes de
 alterar), como manda a regra 7.19 do CLAUDE.md, e alinham charset/collation antes
-de criar cada chave estrangeira (7.20.2). As chaves estrangeiras são criadas à
-parte e a falha é tolerada com aviso — o que pode falhar vem depois do que torna a
-tabela utilizável (7.20.1).
+de criar cada chave estrangeira (7.20.2).
+
+**Uma tabela, uma migração.** Existiu durante um tempo uma
+`1800000000040_alter_minfin_para_v2`, que convertia um esquema já criado com a forma
+da v1.5 — as três primeiras já tinham corrido em desenvolvimento, e uma migração
+registada nunca mais corre. Foi apagada quando a base de desenvolvimento foi
+recriada: estas tabelas **nunca saíram daqui**, não estão em qualidade nem em
+produção, e portanto não há nenhuma base no mundo que precise da conversão. As três
+migrações acima já criam a forma v2 de raiz.
+
+(Isto é o oposto do que se passa com a `..._580` do projecto principal, que fica onde
+está exactamente porque a tabela dela existe em bases que não vão ser recriadas.)
 
 ```bash
 node ace migration:status     # ver antes
@@ -363,25 +437,71 @@ node ace migration:run        # em produção: --force
 
 ---
 
+## O que falta para produção
+
+| # | o quê | quem responde |
+|---|---|---|
+| 🚫 | **Credenciais de HTTP Basic** — pedir por email a `produtores.dfe.dcrr.agt@minfin.gov.ao` com nome e NIF da empresa | AGT |
+| ⏳ | **Instalar o cron** de `minfin:sincronizar` — ver `OPERACAO.md`. O comando existe e corre; o agendamento não está feito, como o de `estoque:check-alertas` | nós, no servidor |
+| ⏳ | **Pedir a série do ano** (`minfin:sincronizar` não o faz): sem série registada, o primeiro documento volta com E34 — já depois de entregue ao cliente | nós, quando houver credenciais |
+| ⏳ | **Ligar os interruptores** `MINFIN_COMUNICAR_FACTURAS` e `MINFIN_COMUNICAR_DESDE` | nós, quando houver credenciais |
+| 🚫 | **Número de certificação do software** (`softwareValidationNumber`) | AGT (processo de certificação) |
+| 🚫 | **Chave privada do contribuinte**, descarregada do portal | AGT / cada inquilino |
+| 🚫 | **Onde vivem as chaves dos inquilinos** (#D-01) | decisão interna |
+| 🚫 | **Especificação de `anularFactura`** — hoje não há forma de comunicar uma anulação (#V2-01) | AGT |
+| ⚠️ | **Tabela de `operationType`** — campo obrigatório, doze valores sem significado publicado (#V2-03) | AGT |
+| ⚠️ | Confirmar os campos assinados em `solicitarSerie` e `listarSeries` — não documentados | AGT |
+| ⚠️ | Confirmar o que significam os 256 caracteres das assinaturas (#V2-13) | AGT |
+| ⚠️ | Ritmo mínimo entre chamadas a `obterEstado` (#RN-05) | AGT |
+
+---
+
 ## Pontos de registo
 
-As únicas quatro linhas deste módulo que vivem fora desta pasta. Nenhuma contém
-lógica de integração:
+As poucas linhas deste módulo que vivem fora desta pasta. Nenhuma contém lógica de
+integração — todas ou registam o módulo, ou **importam** dele:
 
 | ficheiro | o quê | porquê |
 |---|---|---|
 | `config/database.ts` | `'minfin-integration/migrations'` no array `paths` | o Lucid só descobre migrações nos caminhos configurados |
 | `adonisrc.ts` | a suite `minfin` em `tests.suites` | o Japa só corre suites declaradas |
-| `commands/minfin_sincronizar.ts` | `export { default } from '../minfin-integration/comandos/...'` | o Adonis varre `commands/` por directório, não por configuração |
+| `commands/minfin_sincronizar.ts` | `export { default } from '../minfin-integration/comandos/...'` | o Adonis varre `commands/` por directório |
+| `app/repositories/factura_repository.ts` | **o gancho**: `comunicarEmSegundoPlano()` no fim de `emitir()` | é o único sítio por onde um documento fiscal nasce; ver [Ligar ao fluxo de venda](#ligar-ao-fluxo-de-venda) |
+| `tests/functional/minfin_comunicacao.spec.ts` | o teste do `whereNotExists` de `facturasPorComunicar()` | é SQL contra três tabelas, e precisa de base de dados — não cabe na suite `minfin` |
 | `.env` | as variáveis `MINFIN_*` | não é versionado |
+
+E o que o resto do sistema **importa** daqui, porque é regra fiscal e não pode ter
+uma segunda versão do outro lado:
+
+| quem importa | o quê | porquê tem de ser daqui |
+|---|---|---|
+| `app/helpers/tipos_de_documento.ts` | `TIPOS_DOCUMENTO` | a tabela única dos tipos deste sistema deriva o `documentType` daqui |
+| `app/models/faturacao/factura.ts` → `qr_code_url` | `urlDoQrCode()` | o URL do QR tem de ser IDÊNTICO no ecrã, na A4 e no talão; os espaços vão como `%20` e uma reconstrução acerta nisso por acaso |
+| `app/models/faturacao/factura.ts` → `mencao_isencao` | `mencaoDeIsencao()` | a menção impressa e o `taxExemptionCode` comunicado saem da MESMA tabela — senão o papel podia dizer uma coisa e a declaração outra |
+
+E uma coluna nova fora daqui, pela mesma razão: `empresa.codigo_isencao_iva`
+guarda ao abrigo de que norma é que a empresa não liquida IVA. Vive em `empresa`
+porque é um facto da empresa e não da integração; o TEXTO que dela sai é que vem
+daqui.
+
+⚠️ **Ninguém preenche essa coluna ainda.** Não há ecrã de definições da empresa, e
+inventar um valor por omissão faria a facturação de quem estivesse noutro regime
+sair com uma afirmação legal falsa impressa. Enquanto estiver vazia, o impresso
+fica exactamente como estava.
+
+E uma dependência no sentido inverso, que vale a pena conhecer:
+`app/helpers/tipos_de_documento.ts` — a tabela única dos tipos de documento deste
+sistema — **importa** `TIPOS_DOCUMENTO` deste módulo e é a fonte do `documentType`
+e da `referencia`. O mapeamento usa-a; não tem tabela própria.
 
 ---
 
 ## Fonte
 
-*Serviços de Facturação Electrónica v1.5* — Blueprint do Serviço de Facturação
-Electrónica, projecto AGT 4.0, SIGT (Sistema Integrado de Gestão Tributária),
-52 páginas.
+Documentação do Portal do Parceiro da AGT, **versão 2**:
+<https://portaldoparceiro.minfin.gov.ao/doc-agt/doc-agt/2/>
 
-Contacto de notificação de erros indicado no documento:
-`monitoramento.integracao@minfin.gv.ao`
+Contactos indicados na documentação:
+
+- credenciais de acesso: `produtores.dfe.dcrr.agt@minfin.gov.ao`
+- notificação de erros: `monitoramento.integracao@minfin.gv.ao`

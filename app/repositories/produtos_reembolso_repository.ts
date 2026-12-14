@@ -191,7 +191,9 @@ export default class produtos_reembolsoRepository {
       await venda.save()
 
       // total_vendas/total_caixa da caixa têm de deixar de contar este valor agora reembolsado.
-      await caixaRepo.recalcularTotais(caixa.id, trx)
+      // Todas as caixas onde esta venda tem dinheiro, não só a da venda: uma venda a prazo
+      // recebida depois tem o dinheiro na caixa de quem o recebeu, e é de lá que a devolução sai.
+      await caixaRepo.recalcularTotaisDaVenda(venda.id, trx)
 
       return criados
     })
@@ -433,7 +435,8 @@ export default class produtos_reembolsoRepository {
       await venda.save()
 
       // total_vendas/total_caixa da caixa têm de reflectir o novo total (reduzido) da venda.
-      await caixaRepo.recalcularTotais(caixa.id, trx)
+      // Todas as caixas onde esta venda tem dinheiro (ver o reembolso total acima).
+      await caixaRepo.recalcularTotaisDaVenda(venda.id, trx)
 
       return reembolsoCriado
     }).then(async (reembolsoCriado) => {

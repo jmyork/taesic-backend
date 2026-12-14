@@ -30,7 +30,7 @@ export default class caixasController {
 
   // ==================== SHOW ====================
   async show({ params }: HttpContext) {
-    const data = await this.service.show(params.id)
+    const data = await this.service.show(params.id, params.company_alias)
     return { data, message: 'Registro encontrado', status: 200 }
   }
 

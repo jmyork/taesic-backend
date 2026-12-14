@@ -52,8 +52,9 @@ export interface UpdateloteDTO {
   preco_compra?: number
   preco_venda?: number
   quantidade_em_estoque?: number
-  data_fabrico?: Date
-  data_validade?: Date
+  /** Nas datas, `null` apaga o valor gravado; omitir deixa-o como está. */
+  data_fabrico?: Date | null
+  data_validade?: Date | null
   produto_id?: string
   lote?: string
 }

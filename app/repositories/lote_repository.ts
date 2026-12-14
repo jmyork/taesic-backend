@@ -152,11 +152,14 @@ export default class loteRepository {
       .join('empresa', 'empresa.id', 'produtos.empresa_id')
       .where('lote_produto.quantidade_em_estoque', '>', 0)
       .whereNull('lote_produto.deleted_at')
+      // A validade é opcional: um lote sem ela nunca expira, logo nunca dispara alerta.
+      .whereNotNull('lote_produto.data_validade')
       .where('lote_produto.data_validade', '<=', limite.toSQLDate()!)
       .select('lote_produto.*', 'produtos.nome as produto_nome', 'empresa.company_alias as company_alias_alerta')
 
     for (const lote of lotes) {
-      const dataValidade = DateTime.fromJSDate(new Date(lote.data_validade))
+      // `!`: a query acima só devolve lotes com `data_validade` preenchida.
+      const dataValidade = DateTime.fromJSDate(new Date(lote.data_validade!))
       const diasRestantes = Math.ceil(dataValidade.diff(DateTime.now(), 'days').days)
 
       await emitter.emit(

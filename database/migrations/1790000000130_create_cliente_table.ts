@@ -49,6 +49,13 @@ export default class extends BaseSchema {
           table.uuid('empresa_id').nullable()
           table.string('nome_fantasia', 255).nullable()
           table.integer('numero').nullable()
+          // Dados do bilhete de identidade (ver `..._630_alter_cliente_dados_bi`).
+          table.string('naturalidade', 255).nullable()
+          table.string('nacionalidade', 255).nullable()
+          table.string('nome_pai', 255).nullable()
+          table.string('nome_mae', 255).nullable()
+          table.date('bi_data_emissao').nullable()
+          table.string('bi_local_emissao', 255).nullable()
           table.primary(['id'])
           table.index(['deleted_at'], 'cliente_deleted_at_index')
           table.index(['empresa_id'], 'cliente_empresa_id_index')

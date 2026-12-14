@@ -3,36 +3,38 @@
  *
  * ── Porque é que isto existe ──────────────────────────────────────────────────
  *
- * Porque o Blueprint descreve cada resposta duas vezes, com nomes diferentes, e
- * nós não sabemos qual das duas o servidor da AGT devolve. Exemplos, todos reais:
+ * Porque a documentação descreve várias respostas de mais do que uma maneira, e
+ * nós não sabemos qual delas o servidor devolve. Exemplos, todos verificados no
+ * portal v2:
  *
- *   listarFacturas   tabela → `documentListResult.documentResultList[]`
- *                    exemplo → `statusFEListResult.resultEntryList[].documentEntryResult`
+ *   listarSeries      tabela  → `seriesInfo`
+ *                     exemplo → `seriresInfo`  (com o `r` a mais)
  *
- *   listarSeries     tabela → `seriesListResult.seriesInfo[]`
- *                    exemplo → o pedido e a resposta estão TROCADOS na secção 1.6.1
+ *   consultarFactura  tabela de resposta → `documents`, `validationStatus`
+ *                     exemplo da mesma página → `document`, `documentStatus`
  *
- *   confirmar        tabela de saída → `statusFEResult`
- *                    composição      → `confirmRejectResult`
- *                    exemplo         → `statusFEResult` com um `statusResult` dentro
+ *   obterEstado       v2 → campos à raiz
+ *                     v1.5 → tudo dentro de `statusResult`
  *
  * Escolher uma e falhar contra a outra dá o mesmo sintoma nos dois casos — um
  * campo `undefined` a meio de um fluxo que já gravou coisas — e obriga a um
  * deploy para descobrir qual era. Ler as duas custa vinte linhas e resolve o
- * problema antes de ele acontecer. Ver `DIVERGENCIAS.md` #C-11, #C-13, #C-15.
+ * problema antes de ele acontecer.
  *
  * Nada aqui inventa dados: o que não vier fica `null` e é o chamador que decide.
  */
 
 import type {
-  ConfirmRejectResult,
-  DocumentListResult,
+  ErroDeEntrada,
   ErroDeResposta,
-  FacturaListada,
+  EntradaDaListagem,
+  RespostaConsultarFactura,
+  RespostaListarFacturas,
+  RespostaListarSeries,
+  RespostaObterEstado,
+  RespostaSolicitarSerie,
+  RespostaValidarDocumento,
   SerieInfo,
-  SeriesListResult,
-  StatusFEResult,
-  StatusResult,
 } from '../contratos/contratos.js'
 
 type Obj = Record<string, any>
@@ -53,15 +55,12 @@ function primeiro(fonte: Obj | null, ...nomes: string[]): any {
 }
 
 /**
- * Um array que pode vir liso (`[{...}]`) ou com cada item embrulhado numa chave
- * (`[{ documentEntryResult: {...} }]`), que é como os exemplos do documento o
- * mostram.
+ * Um array que pode vir liso (`[{...}]`) ou com cada item embrulhado numa chave.
  *
- * Um OBJECTO solto conta como uma lista de um. Não é tolerância gratuita: as
- * tabelas de saída de 1.2.3, 1.3.3, 1.4.3 e 1.7.3 dizem "Object errorEntry" no
- * singular para os 400/422/429, enquanto 1.1.3 diz "array errorList" para o 400
- * do registarFactura. O mesmo conceito, uma vez em array e outra em objecto, no
- * mesmo documento — e sem isto todos os erros de chamada (E94–E98) eram lidos
+ * Um OBJECTO solto conta como uma lista de um: as tabelas de saída dos serviços
+ * de consulta dizem "Object errorEntry" no singular para os 400/422/429,
+ * enquanto `registarFactura` diz "array errorList". O mesmo conceito, uma vez em
+ * array e outra em objecto — e sem isto os erros de chamada (E93–E98) eram lidos
  * como lista vazia e reportados como "erro sem detalhe".
  */
 function desembrulhar(valor: unknown, ...chaves: string[]): Obj[] {
@@ -84,10 +83,10 @@ function desembrulhar(valor: unknown, ...chaves: string[]): Obj[] {
  * Descarta o que não tem código de erro.
  *
  * Existe por causa da tolerância acima: quando nem `errorList` nem `errorEntry`
- * estão presentes, quem chama passa o CORPO INTEIRO a `lerErros()` na esperança
- * de que os campos estejam à raiz. Sem este filtro, um corpo que não é um erro
- * produzia um "erro" com código vazio e descrição vazia — pior do que dizer que
- * a resposta não trazia detalhe, porque parece informação.
+ * estão presentes, quem chama passa o CORPO INTEIRO na esperança de que os
+ * campos estejam à raiz. Sem este filtro, um corpo que não é um erro produzia um
+ * "erro" com código vazio e descrição vazia — pior do que dizer que a resposta
+ * não trazia detalhe, porque parece informação.
  */
 function comCodigo<T extends { errorCode: string }>(erros: T[]): T[] {
   return erros.filter((e) => e.errorCode.trim() !== '')
@@ -105,17 +104,17 @@ export function lerErros(valor: unknown): ErroDeResposta[] {
 }
 
 /**
- * `errorList` de `registarFactura` (1.1.3.1), que tem um `documentNo` a mais e
- * usa `idError`/`descriptionError` em vez de `errorCode`/`errorDescription`.
+ * `errorList` de `registarFactura`, que tem um `documentNo` a mais e usa
+ * `idError`/`descriptionError` em vez de `errorCode`/`errorDescription`.
+ *
+ * ⚠️ Na v2 este array vem SEMPRE, vazio quando corre bem — ao contrário da v1.5,
+ * onde só aparecia no 400. Uma lista vazia não é um erro.
  */
 export function lerErrosDeEntrada(
   valor: unknown
 ): Array<ErroDeResposta & { documentNo: string | null }> {
   return comCodigo(
     desembrulhar(valor, 'errorEntry', 'error').map((e) => {
-      // `primeiro()` já salta valores nulos, portanto `undefined` cobre os dois
-      // casos — e lido uma vez só, em vez de duas vezes com o resultado a poder
-      // divergir se a fonte for um getter.
       const documentNo = primeiro(e, 'documentNo')
 
       return {
@@ -129,22 +128,21 @@ export function lerErrosDeEntrada(
   )
 }
 
-/**
- * `requestID` de `registarFactura`.
- *
- * A tabela 1.1.3 diz que o 200 devolve "string requestID" — o que se lê tanto
- * como `{"requestID": "..."}` quanto como a string nua. As duas são aceites.
- */
+/** `requestID` de `registarFactura`. */
 export function lerRequestId(corpo: unknown): string | null {
   if (typeof corpo === 'string' && corpo.trim() !== '') return corpo.trim()
 
-  const raiz = obj(corpo)
-  const valor = primeiro(raiz, 'requestID', 'requestId', 'idRequest')
-
+  const valor = primeiro(obj(corpo), 'requestID', 'requestId', 'idRequest')
   return valor === undefined ? null : String(valor)
 }
 
-export function lerStatusResult(corpo: unknown): StatusResult | null {
+/**
+ * Resposta de `obterEstado`.
+ *
+ * A v2 devolve os campos à raiz; a v1.5 embrulhava-os num `statusResult`. Aceita
+ * as duas: `alvo` é o `statusResult` quando ele existe, e a raiz quando não.
+ */
+export function lerEstadoDaSubmissao(corpo: unknown): RespostaObterEstado | null {
   const raiz = obj(corpo)
   const alvo = obj(primeiro(raiz, 'statusResult')) ?? raiz
 
@@ -154,7 +152,10 @@ export function lerStatusResult(corpo: unknown): StatusResult | null {
 
   return {
     requestID: String(primeiro(alvo, 'requestID', 'requestId') ?? ''),
-    resultCode: Number(primeiro(alvo, 'resultCode')) as StatusResult['resultCode'],
+    resultCode: Number(primeiro(alvo, 'resultCode')) as RespostaObterEstado['resultCode'],
+    taxRegistrationNumber: primeiro(alvo, 'taxRegistrationNumber') ?? null,
+    successRequestID: primeiro(alvo, 'successRequestID', 'successRequestId') ?? null,
+    requestErrorList: alvo.requestErrorList === undefined ? null : lerErros(alvo.requestErrorList),
     documentStatusList:
       lista === undefined
         ? null
@@ -166,7 +167,14 @@ export function lerStatusResult(corpo: unknown): StatusResult | null {
   }
 }
 
-export function lerListaDeFacturas(corpo: unknown): DocumentListResult | null {
+/**
+ * Resposta de `listarFacturas`.
+ *
+ * Cada entrada tem os dados do documento dentro de `documentInfo` e a decisão do
+ * adquirente ao lado, em `customerAcceptance`. Se `documentInfo` não vier, o
+ * próprio item é tratado como sendo o documento — é a forma que a v1.5 usava.
+ */
+export function lerListaDeFacturas(corpo: unknown): RespostaListarFacturas | null {
   const raiz = obj(corpo)
   const alvo = obj(primeiro(raiz, 'documentListResult', 'statusFEListResult')) ?? raiz
 
@@ -175,26 +183,41 @@ export function lerListaDeFacturas(corpo: unknown): DocumentListResult | null {
   const bruta = primeiro(alvo, 'documentResultList', 'resultEntryList', 'documents')
   if (bruta === undefined) return null
 
-  const itens: FacturaListada[] = desembrulhar(bruta, 'documentEntryResult', 'documentResult').map(
-    (d) => ({
-      documentNo: String(primeiro(d, 'documentNo') ?? ''),
-      documentDate: String(primeiro(d, 'documentDate') ?? ''),
-    })
-  )
+  const itens: EntradaDaListagem[] = desembrulhar(
+    bruta,
+    'documentEntryResult',
+    'documentResult'
+  ).map((entrada) => {
+    const info = obj(primeiro(entrada, 'documentInfo')) ?? entrada
+
+    return {
+      documentInfo: info as EntradaDaListagem['documentInfo'],
+      referenceList: primeiro(entrada, 'referenceList') ?? null,
+      paymentList: primeiro(entrada, 'paymentList') ?? null,
+      customerAcceptance: (primeiro(entrada, 'customerAcceptance') ??
+        null) as EntradaDaListagem['customerAcceptance'],
+    }
+  })
 
   const contagem = primeiro(alvo, 'documentResultCount', 'resultCount')
 
   return {
     // Se a contagem não vier, a que vale é o comprimento do array — nunca o
-    // contrário. Uma contagem declarada que não bate com os itens recebidos é
-    // um sinal de resposta truncada, e quem chama tem de o poder ver: por isso
-    // preserva-se o valor declarado em vez de o substituir pelo comprimento.
+    // contrário. Uma contagem declarada que não bate com os itens recebidos é um
+    // sinal de resposta paginada ou truncada, e quem chama tem de o poder ver:
+    // por isso preserva-se o valor declarado em vez de o substituir.
     documentResultCount: contagem === undefined ? itens.length : Number(contagem),
     documentResultList: itens,
   }
 }
 
-export function lerFacturaConsultada(corpo: unknown): StatusFEResult | null {
+/**
+ * Resposta de `consultarFactura`.
+ *
+ * A tabela diz `documents` (array) e `validationStatus`; o exemplo da mesma
+ * página mostra `document` (singular) e `documentStatus`. Aceita ambos.
+ */
+export function lerFacturaConsultada(corpo: unknown): RespostaConsultarFactura | null {
   const raiz = obj(corpo)
   const alvo = obj(primeiro(raiz, 'statusFEResult', 'statusResult')) ?? raiz
 
@@ -203,45 +226,85 @@ export function lerFacturaConsultada(corpo: unknown): StatusFEResult | null {
   const bruta = primeiro(alvo, 'documents', 'document')
   if (bruta === undefined) return null
 
-  // `documents` é um array (1.4.3.1), mas o exemplo mostra um `document` único.
   const lista = Array.isArray(bruta) ? bruta : [bruta]
 
   return {
-    documentNo: String(primeiro(alvo, 'documentNo') ?? ''),
-    documents: desembrulhar(lista, 'document') as StatusFEResult['documents'],
+    documentNo: String(primeiro(alvo, 'documentNo', 'invoiceNo') ?? ''),
+    validationStatus: primeiro(alvo, 'validationStatus', 'documentStatus') ?? null,
+    customerAcceptance: primeiro(alvo, 'customerAcceptance') ?? null,
+    documents: desembrulhar(lista, 'document') as RespostaConsultarFactura['documents'],
+    referenceList: primeiro(alvo, 'referenceList') ?? null,
+    paymentList: primeiro(alvo, 'paymentList') ?? null,
+    errorList:
+      alvo.errorList === undefined
+        ? null
+        : (lerErrosDeEntrada(alvo.errorList).map((e) => ({
+            idError: e.errorCode,
+            descriptionError: e.errorDescription,
+            documentNo: e.documentNo,
+          })) as ErroDeEntrada[]),
   }
 }
 
-/** `resultCode` de `solicitarSerie`: 1 = sucesso, 0 = insucesso. */
-export function lerResultadoDaSerie(corpo: unknown): number | null {
+/**
+ * Resposta de `solicitarSerie`.
+ *
+ * ⚠️ `resultCode: 1` é SUCESSO e `0` é insucesso — o oposto da convenção de
+ * `obterEstado`. E o código da série vem em `seriesFEResult.seriesCode`, porque
+ * na v2 é a AGT que o atribui.
+ */
+export function lerResultadoDaSerie(corpo: unknown): RespostaSolicitarSerie | null {
   const raiz = obj(corpo)
-  const valor = primeiro(raiz, 'resultCode')
+  if (!raiz) return null
 
-  if (valor === undefined) return null
+  const bruto = primeiro(raiz, 'resultCode')
+  if (bruto === undefined) return null
 
-  const numero = Number(valor)
-  return Number.isFinite(numero) ? numero : null
+  const atribuida = obj(primeiro(raiz, 'seriesFEResult', 'seriesResult'))
+
+  return {
+    resultCode: Number(bruto),
+    errorList: raiz.errorList === undefined ? null : raiz.errorList,
+    seriesFEResult: atribuida
+      ? {
+          seriesCode: String(primeiro(atribuida, 'seriesCode') ?? ''),
+          authorizedQuantity: primeiro(atribuida, 'authorizedQuantity') ?? 0,
+          firstDocumentNo: String(primeiro(atribuida, 'firstDocumentNo') ?? ''),
+          lastDocumentNo: String(primeiro(atribuida, 'lastDocumentNo') ?? ''),
+        }
+      : null,
+  }
 }
 
-export function lerListaDeSeries(corpo: unknown): SeriesListResult | null {
+/**
+ * Resposta de `listarSeries`.
+ *
+ * `seriresInfo` é a grafia do exemplo oficial — com um `r` a mais. Está aqui
+ * porque um erro de escrita na documentação pode muito bem ser o mesmo erro de
+ * escrita na implementação, e descobri-lo em produção custa um deploy.
+ */
+export function lerListaDeSeries(corpo: unknown): RespostaListarSeries | null {
   const raiz = obj(corpo)
-  const alvo = obj(primeiro(raiz, 'seriesListResult', 'statusSeriesListResult')) ?? raiz
+  const alvo = obj(primeiro(raiz, 'seriesListResult')) ?? raiz
 
   if (!alvo) return null
 
-  const bruta = primeiro(alvo, 'seriesInfo', 'seriesResultList', 'series')
+  const bruta = primeiro(alvo, 'seriesInfo', 'seriresInfo', 'seriesResultList', 'series')
   if (bruta === undefined) return null
 
   const itens = desembrulhar(bruta, 'seriesInfo', 'seriesEntry') as unknown as SerieInfo[]
   const contagem = primeiro(alvo, 'seriesResultCount', 'resultCount')
+  const resultado = primeiro(alvo, 'resultCode')
 
   return {
+    resultCode: resultado === undefined ? null : Number(resultado),
     seriesResultCount: contagem === undefined ? itens.length : Number(contagem),
     seriesInfo: itens,
   }
 }
 
-export function lerConfirmarRejeitar(corpo: unknown): ConfirmRejectResult | null {
+/** Resposta de `validarDocumento`. */
+export function lerValidacaoDeDocumento(corpo: unknown): RespostaValidarDocumento | null {
   const raiz = obj(corpo)
   const alvo = obj(primeiro(raiz, 'confirmRejectResult', 'statusFEResult')) ?? raiz
 
@@ -251,7 +314,10 @@ export function lerConfirmarRejeitar(corpo: unknown): ConfirmRejectResult | null
   if (codigo === undefined) return null
 
   return {
-    actionResultCode: String(codigo) as ConfirmRejectResult['actionResultCode'],
+    actionResultCode: String(codigo) as RespostaValidarDocumento['actionResultCode'],
+    documentStatusCode:
+      (primeiro(alvo, 'documentStatusCode') as RespostaValidarDocumento['documentStatusCode']) ??
+      null,
     errorList: alvo.errorList === undefined ? null : lerErros(alvo.errorList),
   }
 }

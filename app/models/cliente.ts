@@ -77,6 +77,24 @@ export default class cliente extends BaseModel {
   declare logo: string
   @column()
   declare foto: string
+  /**
+   * Dados do bilhete de identidade — preenchidos quando o cliente é registado a partir da
+   * consulta do NIF de um particular (o NIF de uma pessoa singular é o número do BI). Todos
+   * opcionais: a maioria dos clientes (empresas, vendas ao balcão) nunca os tem.
+   */
+  @column()
+  declare naturalidade: string | null
+  @column()
+  declare nacionalidade: string | null
+  @column()
+  declare nome_pai: string | null
+  @column()
+  declare nome_mae: string | null
+  @column()
+  declare bi_data_emissao: Date | null
+  @column()
+  declare bi_local_emissao: string | null
+
   @column()
   declare cliente_pai_id: string
   @belongsTo(() => Cliente, {

@@ -57,11 +57,13 @@ export default class lote extends BaseModel {
   })
   declare produto: BelongsTo<typeof produtos>
 
+  // As datas são NULL-áveis na BD (migração create_lote_produto_table): há produtos sem
+  // fabrico nem validade.
   @column()
-  declare data_validade: Date
+  declare data_validade: Date | null
 
   @column()
-  declare data_fabrico: Date
+  declare data_fabrico: Date | null
 
   @column()
   declare quantidade_em_estoque: number

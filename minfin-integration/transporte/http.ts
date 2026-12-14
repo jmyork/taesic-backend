@@ -1,30 +1,33 @@
 /**
  * O transporte.
  *
- * ── Porque é que isto não usa `fetch()` ───────────────────────────────────────
+ * ── O que a v2 simplificou ────────────────────────────────────────────────────
  *
- * Porque quatro dos sete serviços — `obterEstado`, `listarFacturas`,
- * `consultarFactura` e `listarSeries` — são definidos como **GET com um corpo
- * JSON**, e o `fetch()` do Node recusa-se a fazê-lo:
+ * **Os doze serviços são POST.** O PDF v1.5 definia quatro deles como `GET` com
+ * um corpo JSON — uma combinação que o `fetch()` do Node recusa
+ * (`TypeError: Request with GET/HEAD method cannot have body`, porque a
+ * especificação do Fetch a proíbe) e que a infra-estrutura real descarta com
+ * frequência. Isso desapareceu, e com ele as três estratégias de contorno que
+ * existiam aqui.
  *
- *     TypeError: Request with GET/HEAD method cannot have body.
+ * ── O que a v2 acrescentou ────────────────────────────────────────────────────
  *
- * Não é uma limitação do Node: a especificação do Fetch proíbe-o. Mas o HTTP/1.1
- * não proíbe, e é isso que o documento da AGT pede. O `node:http` faz o que lhe
- * mandam, e é por isso que está aqui em vez do `fetch()`.
+ * **Autenticação.** O PDF não descrevia mecanismo nenhum — dizia só
+ * "autenticação e autorização, com criptografia" e nenhum exemplo trazia
+ * cabeçalho de autorização. A v2 é explícita: HTTP Basic em todas as chamadas,
+ * com credenciais pedidas por email à AGT.
  *
- * Isto não resolve o problema todo. Um corpo em GET atravessa mal a
- * infra-estrutura real: proxies, WAFs, balanceadores e caches descartam-no com
- * frequência — e quando o descartam, o pedido chega à AGT vazio e volta com um
- * erro de estrutura que não diz que o corpo se perdeu pelo caminho. Daí as três
- * estratégias de `configuracao.estrategiaGet`: quando `corpo-em-get` falhar
- * contra o ambiente deles, há duas alternativas prontas e o diagnóstico já está
- * escrito. Ver `DIVERGENCIAS.md` #T-01.
+ * ── Porque é que continua a usar `node:http` e não `fetch()` ──────────────────
+ *
+ * Já não é por causa do corpo em GET. É pelo controlo do tempo: o `timeout` é
+ * aplicado em dois sítios que cobrem coisas diferentes — o `req.setTimeout` mede
+ * inactividade do socket, e o temporizador explícito mede o pedido inteiro. Um
+ * servidor que envie um byte de dez em dez segundos nunca dispara o primeiro e
+ * fica pendurado para sempre sem o segundo.
  */
 
 import { request as pedidoHttp } from 'node:http'
 import { request as pedidoHttps } from 'node:https'
-import type { EstrategiaGet } from '../configuracao.js'
 
 export type TipoDeFalha = 'timeout' | 'rede' | 'resposta-nao-json'
 
@@ -49,54 +52,27 @@ export interface RespostaHttp {
   duracaoMs: number
 }
 
+export interface Credenciais {
+  utilizador: string
+  palavraPasse: string
+}
+
 export interface OpcoesDeEnvio {
   url: string
-  /** O método que o documento define para o serviço. */
-  metodo: 'GET' | 'POST'
   corpo: Record<string, unknown>
   timeoutMs: number
-  /** Só se aplica quando `metodo === 'GET'`. */
-  estrategiaGet: EstrategiaGet
+  credenciais: Credenciais
   cabecalhosExtra?: Record<string, string>
 }
 
-/**
- * Achata o envelope na query string.
- *
- * Os campos escalares vão como estão; os objectos (`softwareInfo`) vão como JSON
- * codificado no valor do parâmetro. Não há forma canónica de pôr um objecto
- * aninhado numa query string, e esta pelo menos é reversível. É por isso que
- * `query` é a última das três estratégias e não a primeira: exige que a AGT
- * concorde com uma convenção que o documento não escreve.
- */
-function paraQueryString(corpo: Record<string, unknown>): string {
-  const params = new URLSearchParams()
-
-  for (const [chave, valor] of Object.entries(corpo)) {
-    if (valor === undefined || valor === null) continue
-
-    if (typeof valor === 'object') {
-      params.set(chave, JSON.stringify(valor))
-    } else {
-      params.set(chave, String(valor))
-    }
-  }
-
-  return params.toString()
+/** `Authorization: Basic base64(utilizador:palavraPasse)`. */
+export function cabecalhoBasic({ utilizador, palavraPasse }: Credenciais): string {
+  return `Basic ${Buffer.from(`${utilizador}:${palavraPasse}`, 'utf8').toString('base64')}`
 }
 
-/**
- * Um pedido HTTP, com corpo em qualquer método.
- *
- * O `timeout` é aplicado em dois sítios porque cobrem coisas diferentes: o
- * `req.setTimeout` mede inactividade do socket, e o temporizador explícito mede
- * o pedido inteiro. Um servidor que envie um byte de dez em dez segundos nunca
- * dispara o primeiro e fica pendurado para sempre sem o segundo.
- */
 function executar(
   url: URL,
-  metodo: string,
-  corpoSerializado: string | null,
+  corpoSerializado: string,
   cabecalhos: Record<string, string>,
   timeoutMs: number
 ): Promise<RespostaHttp> {
@@ -119,7 +95,7 @@ function executar(
         hostname: url.hostname,
         port: url.port || (url.protocol === 'https:' ? 443 : 80),
         path: `${url.pathname}${url.search}`,
-        method: metodo,
+        method: 'POST',
         headers: cabecalhos,
       },
       (res) => {
@@ -187,7 +163,7 @@ function executar(
       )
     )
 
-    if (corpoSerializado !== null) req.write(corpoSerializado)
+    req.write(corpoSerializado)
     req.end()
   })
 }
@@ -197,37 +173,12 @@ export async function enviar(opcoes: OpcoesDeEnvio): Promise<RespostaHttp> {
   const corpoSerializado = JSON.stringify(opcoes.corpo)
 
   const cabecalhos: Record<string, string> = {
-    Accept: 'application/json',
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+    'Content-Length': String(Buffer.byteLength(corpoSerializado)),
+    'Authorization': cabecalhoBasic(opcoes.credenciais),
     ...opcoes.cabecalhosExtra,
   }
 
-  let metodo: string = opcoes.metodo
-  let corpoAEnviar: string | null = corpoSerializado
-
-  if (opcoes.metodo === 'GET') {
-    switch (opcoes.estrategiaGet) {
-      case 'query':
-        url.search = paraQueryString(opcoes.corpo)
-        corpoAEnviar = null
-        break
-
-      case 'post':
-        metodo = 'POST'
-        // O cabeçalho diz ao servidor que a INTENÇÃO era um GET. É convenção, não
-        // norma — só serve se a AGT o reconhecer.
-        cabecalhos['X-HTTP-Method-Override'] = 'GET'
-        break
-
-      case 'corpo-em-get':
-        // Nada a fazer: GET, com corpo, tal como o documento pede.
-        break
-    }
-  }
-
-  if (corpoAEnviar !== null) {
-    cabecalhos['Content-Type'] = 'application/json; charset=utf-8'
-    cabecalhos['Content-Length'] = String(Buffer.byteLength(corpoAEnviar))
-  }
-
-  return executar(url, metodo, corpoAEnviar, cabecalhos, opcoes.timeoutMs)
+  return executar(url, corpoSerializado, cabecalhos, opcoes.timeoutMs)
 }

@@ -3,19 +3,20 @@
  *
  * ── Porquê validar aqui o que a AGT já valida ─────────────────────────────────
  *
- * Porque a validação da AGT em `registarFactura` é DIFERIDA: a chamada devolve um
- * `requestID` e a resposta a sério só aparece mais tarde, num `obterEstado`. Uma
- * factura com um total mal somado só se descobre inválida horas depois, já com o
- * documento entregue ao cliente e o número da série gasto. Tudo o que se possa
- * verificar antes de sair, verifica-se antes de sair.
+ * Porque a validação da AGT em `registarFactura` é DIFERIDA: a API valida só a
+ * estrutura JSON, mete o documento numa fila e devolve um `requestID`. A
+ * resposta a sério só aparece mais tarde, num `obterEstado`. Um documento com um
+ * total mal somado só se descobre inválido horas depois, já com o papel entregue
+ * ao cliente e o número da série gasto. Tudo o que se possa verificar antes de
+ * sair, verifica-se antes de sair.
  *
  * ── O que NÃO está aqui, e porquê ─────────────────────────────────────────────
  *
  * As regras que dependem do estado do sistema da AGT — se o NIF tem actividade
  * registada (E05), se o contribuinte aderiu à facturação electrónica (E28), se
- * a factura já consta no repositório (E09), se o documento de referência existe
- * (E14), se o montante a regularizar excede o remanescente (E41/E42). Nada disso
- * é verificável deste lado, e fingir que é seria pior do que não tentar.
+ * o documento já consta no repositório (E09), se o documento de referência
+ * existe (E14), se o estabelecimento está registado (E48). Nada disso é
+ * verificável deste lado, e fingir que é seria pior do que não tentar.
  *
  * Cada violação leva o código de erro da AGT que lhe corresponde, para que a
  * mensagem que o utilizador vê antes do envio seja a mesma que veria depois.
@@ -26,32 +27,45 @@ import type {
   Documento,
   Imposto,
   Linha,
-  PedidoConfirmarRejeitar,
   PedidoConsultarFactura,
   PedidoListarFacturas,
+  PedidoListarSeries,
   PedidoObterEstado,
   PedidoRegistarFactura,
   PedidoSolicitarSerie,
+  PedidoValidarDocumento,
 } from '../contratos/contratos.js'
-import { ACCOES_ADQUIRENTE, ESTADOS_DOCUMENTO, MOTIVOS_ANULACAO } from '../dominio/estados.js'
 import {
+  ACCOES_ADQUIRENTE,
+  ESTADOS_DOCUMENTO,
+  ESTADOS_SERIE,
+  REGIMES_DE_SERIE,
+  TIPOS_DE_LISTAGEM,
+} from '../dominio/estados.js'
+import {
+  CODIGO_ISENTO,
   codigoDeImpostoValido,
   regiaoDeImpostoValida,
   TIPOS_IMPOSTO,
   TIPOS_RETENCAO,
 } from '../dominio/impostos.js'
-import { isencaoIvaValida } from '../dominio/isencoes_iva.js'
-import { eNotaDeCredito, eTipoDocumento, exigeRecibo } from '../dominio/tipos_documento.js'
+import { isencaoValida } from '../dominio/isencoes.js'
+import { eTipoDeOperacao } from '../dominio/operacoes.js'
+import {
+  eNotaDeCredito,
+  eTipoDocumento,
+  exigeDataDeOperacao,
+  exigeRecibo,
+} from '../dominio/tipos_documento.js'
+import { rotuloDe } from './rotulos.js'
 import {
   arredondar,
   eData,
   eInteiroDesde,
   eNumeroNaoNegativo,
   eNumeroPositivo,
-  eSubmissionId,
   eTextoEntre,
-  eTimestampComFuso,
-  eTimestampLocal,
+  eTimestampIso,
   eUuid,
   formatarMontante,
   montantesIguais,
@@ -59,7 +73,7 @@ import {
   somar,
 } from './formatos.js'
 
-/** Máximo de documentos por chamada — "prevê-se um máximo de 30" (1.1.2). */
+/** Máximo de documentos por chamada — "Max 30 documents". */
 export const MAXIMO_DOCUMENTOS = 30
 
 export interface Violacao {
@@ -67,7 +81,7 @@ export interface Violacao {
   idError: string
   /** Caminho do campo, ex.: `documents[0].lines[2].quantity`. */
   campo: string
-  /** Frase em português, para quem emitiu a factura. */
+  /** Frase em português, para quem emitiu o documento. */
   detalhe: string
   /** Presente quando a falha é dentro de um documento concreto. */
   documentNo?: string
@@ -78,13 +92,22 @@ function v(idError: string, campo: string, detalhe: string, documentNo?: string)
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
- * Envelope — comum aos sete serviços
+ * Envelope
  * ──────────────────────────────────────────────────────────────────────────── */
+
+interface OpcoesDoEnvelope {
+  exigeJwsSignature: boolean
+  /**
+   * Qual identificador de submissão este serviço documenta — ou `null` para os
+   * três que não documentam nenhum. Ver `contratos.ts`, aviso do topo.
+   */
+  identificador: 'submissionUUID' | 'submissionGUID' | null
+}
 
 function validarEnvelope(
   pedido: Record<string, any>,
-  cfg: ConfiguracaoMinfin,
-  opcoes: { exigeJwsSignature: boolean }
+  _cfg: ConfiguracaoMinfin,
+  opcoes: OpcoesDoEnvelope
 ): Violacao[] {
   const erros: Violacao[] = []
 
@@ -93,45 +116,34 @@ function validarEnvelope(
   }
 
   if (!preenchido(pedido.taxRegistrationNumber)) {
-    erros.push(v('E01', 'taxRegistrationNumber', 'Falta o número fiscal do contribuinte emissor.'))
+    erros.push(v('E01', 'taxRegistrationNumber', 'Falta o número fiscal do contribuinte.'))
   } else if (!eTextoEntre(pedido.taxRegistrationNumber, 1, 15)) {
     erros.push(
-      v(
-        'E02',
-        'taxRegistrationNumber',
-        'O número fiscal do emissor excede os 15 caracteres permitidos.'
-      )
+      v('E02', 'taxRegistrationNumber', 'O número fiscal excede os 15 caracteres permitidos.')
     )
   }
 
-  if (!eTimestampComFuso(pedido.submissionTimeStamp)) {
+  if (!eTimestampIso(pedido.submissionTimeStamp)) {
     erros.push(
       v(
         'E02',
         'submissionTimeStamp',
-        'A data/hora de submissão tem de estar em ISO 8601 com fuso horário (ex.: 2025-05-27T14:30:00Z).'
+        'A data/hora de submissão tem de estar em ISO 8601 (ex.: 2025-11-04T14:30:00Z).'
       )
     )
   }
 
-  // Exactamente um dos dois identificadores, consoante a nomenclatura escolhida.
-  if (cfg.nomenclatura === 'exemplos') {
-    if (!preenchido(pedido.submissionGUID)) {
-      erros.push(v('E01', 'submissionGUID', 'Falta o identificador único da solicitação.'))
-    } else if (!eUuid(pedido.submissionGUID)) {
-      erros.push(
-        v('E02', 'submissionGUID', 'O identificador da solicitação tem de ser um UUID válido.')
-      )
-    }
-  } else {
-    if (!preenchido(pedido.submissionId)) {
-      erros.push(v('E01', 'submissionId', 'Falta o identificador da solicitação.'))
-    } else if (!eSubmissionId(pedido.submissionId)) {
+  if (opcoes.identificador !== null) {
+    const valor = pedido[opcoes.identificador]
+
+    if (!preenchido(valor)) {
+      erros.push(v('E01', opcoes.identificador, 'Falta o identificador único da solicitação.'))
+    } else if (!eUuid(valor)) {
       erros.push(
         v(
           'E02',
-          'submissionId',
-          'O identificador da solicitação tem de seguir o formato xxxxx-99999999-9999.'
+          opcoes.identificador,
+          'O identificador da solicitação tem de estar no formato UUID.'
         )
       )
     }
@@ -141,22 +153,28 @@ function validarEnvelope(
   if (!info || typeof info !== 'object') {
     erros.push(v('E01', 'softwareInfo', 'Faltam os dados do software de facturação.'))
   } else {
-    const detalhes = info.softwareInfoDetails ?? info.softwareInfoDetail
-    if (!detalhes || typeof detalhes !== 'object') {
+    const detalhe = info.softwareInfoDetail
+
+    if (!detalhe || typeof detalhe !== 'object') {
       erros.push(
-        v(
-          'E01',
-          'softwareInfo.softwareInfoDetails',
-          'Faltam os detalhes do software de facturação.'
-        )
+        v('E01', 'softwareInfo.softwareInfoDetail', 'Faltam os detalhes do software de facturação.')
       )
     } else {
-      const certificacao = detalhes.softwareValidationNo ?? detalhes.softwareValidationNumber
-      if (!preenchido(certificacao)) {
+      if (!preenchido(detalhe.productId)) {
+        erros.push(
+          v('E01', 'softwareInfo.softwareInfoDetail.productId', 'Falta o nome do software.')
+        )
+      }
+      if (!preenchido(detalhe.productVersion)) {
+        erros.push(
+          v('E01', 'softwareInfo.softwareInfoDetail.productVersion', 'Falta a versão do software.')
+        )
+      }
+      if (!preenchido(detalhe.softwareValidationNumber)) {
         erros.push(
           v(
             'E01',
-            'softwareInfo.softwareInfoDetails.softwareValidationNo',
+            'softwareInfo.softwareInfoDetail.softwareValidationNumber',
             'Falta o número de certificação do software junto da AGT.'
           )
         )
@@ -171,14 +189,14 @@ function validarEnvelope(
   }
 
   if (opcoes.exigeJwsSignature && !preenchido(pedido.jwsSignature)) {
-    erros.push(v('E01', 'jwsSignature', 'Falta a assinatura do contribuinte emissor.'))
+    erros.push(v('E01', 'jwsSignature', 'Falta a assinatura do contribuinte.'))
   }
 
   return erros
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
- * 1.1 registarFactura
+ * registarFactura
  * ──────────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -186,13 +204,12 @@ function validarEnvelope(
  *
  * Devolve `null` quando não há informação suficiente para o calcular — e nesse
  * caso a regra E22 é SALTADA em vez de dar por errado o que não conseguiu
- * verificar. Um validador que inventa o valor que lhe falta rejeita facturas
- * boas, que é o pior erro que um validador local pode cometer.
+ * verificar. Um validador que inventa o valor que lhe falta rejeita documentos
+ * bons, que é o pior erro que um validador local pode cometer.
  *
  * Ordem de preferência:
  *  1. `taxContribution` — o valor já calculado, se veio.
- *  2. `taxAmount` — verba fixa de Imposto de Selo. O documento diz que "concorre
- *     após multiplicado pela quantidade (quantity)".
+ *  2. `taxAmount` — verba fixa de Imposto de Selo, multiplicada pela quantidade.
  *  3. `taxPercentage` sobre a base: `taxBase` se existir, senão o montante da
  *     linha.
  */
@@ -201,7 +218,9 @@ export function contribuicaoDeImposto(
   linha: Linha,
   casas: number
 ): number | null {
-  if (typeof imposto.taxContribution === 'number') return arredondar(imposto.taxContribution, casas)
+  if (typeof imposto.taxContribution === 'number') {
+    return arredondar(imposto.taxContribution, casas)
+  }
 
   if (typeof imposto.taxAmount === 'number') {
     return arredondar(imposto.taxAmount * linha.quantity, casas)
@@ -220,18 +239,10 @@ export function contribuicaoDeImposto(
   return null
 }
 
-function validarImpostos(
-  linha: Linha,
-  caminho: string,
-  documentNo: string,
-  cfg: ConfiguracaoMinfin
-): Violacao[] {
+function validarImpostos(linha: Linha, caminho: string, documentNo: string): Violacao[] {
   const erros: Violacao[] = []
-  const impostos = linha.taxes ?? []
 
-  let temNaoSujeito = false
-
-  impostos.forEach((imposto, i) => {
+  ;(linha.taxes ?? []).forEach((imposto, i) => {
     const c = `${caminho}.taxes[${i}]`
 
     if (!(imposto.taxType in TIPOS_IMPOSTO)) {
@@ -244,8 +255,6 @@ function validarImpostos(
         )
       )
     }
-
-    if (imposto.taxType === 'NS') temNaoSujeito = true
 
     if (!preenchido(imposto.taxCountryRegion)) {
       erros.push(
@@ -273,6 +282,48 @@ function validarImpostos(
       )
     }
 
+    /*
+     * O código de isenção é obrigatório quando `taxCode = ISE` — não quando
+     * `taxType = NS`, como era na v1.5. E é validado CONTRA O SISTEMA DE
+     * IMPOSTO: `M22` vale em IVA e não vale em IEC. Validar o código sozinho,
+     * contra a união das três tabelas, deixaria passar exactamente a troca que a
+     * AGT vai recusar.
+     */
+    const isento = imposto.taxCode === CODIGO_ISENTO
+
+    if (isento && !preenchido(imposto.taxExemptionCode)) {
+      erros.push(
+        v(
+          'E01',
+          `${c}.taxExemptionCode`,
+          `Falta o código de motivo de isenção: o imposto está marcado como isento (taxCode = ${CODIGO_ISENTO}).`,
+          documentNo
+        )
+      )
+    }
+
+    if (preenchido(imposto.taxExemptionCode)) {
+      if (!eTextoEntre(imposto.taxExemptionCode, 3, 3)) {
+        erros.push(
+          v(
+            'E02',
+            `${c}.taxExemptionCode`,
+            'O código de isenção tem de ter 3 caracteres.',
+            documentNo
+          )
+        )
+      } else if (!isencaoValida(imposto.taxType, imposto.taxExemptionCode!)) {
+        erros.push(
+          v(
+            'E03',
+            `${c}.taxExemptionCode`,
+            `Código de isenção "${imposto.taxExemptionCode}" desconhecido para o sistema de imposto ${imposto.taxType}.`,
+            documentNo
+          )
+        )
+      }
+    }
+
     // E19 — taxBase é exclusivo com o montante da linha.
     if (typeof imposto.taxBase === 'number') {
       if (typeof linha.debitAmount === 'number' || typeof linha.creditAmount === 'number') {
@@ -280,7 +331,7 @@ function validarImpostos(
           v(
             'E19',
             `${c}.taxBase`,
-            'O valor tributável (taxBase) não pode ser preenchido ao mesmo tempo que o montante da linha (debitAmount/creditAmount).',
+            'O valor tributável não pode ser preenchido ao mesmo tempo que o montante da linha.',
             documentNo
           )
         )
@@ -310,7 +361,7 @@ function validarImpostos(
           v(
             'E02',
             `${c}.${campo}`,
-            `O campo ${campo} tem de ser um número não negativo.`,
+            `O ${rotuloDe(campo)} tem de ser um número não negativo.`,
             documentNo
           )
         )
@@ -318,30 +369,6 @@ function validarImpostos(
     }
   })
 
-  // taxExemptionCode: obrigatório quando há uma linha de imposto não sujeita.
-  if (temNaoSujeito && !preenchido(linha.taxExemptionCode)) {
-    erros.push(
-      v(
-        'E01',
-        `${caminho}.taxExemptionCode`,
-        'Falta o código de motivo de isenção: a linha tem imposto marcado como não sujeito (taxType = NS).',
-        documentNo
-      )
-    )
-  }
-
-  if (preenchido(linha.taxExemptionCode) && !isencaoIvaValida(linha.taxExemptionCode!)) {
-    erros.push(
-      v(
-        'E03',
-        `${caminho}.taxExemptionCode`,
-        `Código de isenção de IVA desconhecido: "${linha.taxExemptionCode}".`,
-        documentNo
-      )
-    )
-  }
-
-  void cfg
   return erros
 }
 
@@ -359,10 +386,48 @@ function validarLinhas(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
         v(
           'E12',
           `${c}.lineNumber`,
-          `O número de linha devia ser ${i + 1} e é ${linha.lineNumber}: a numeração das linhas tem de começar em 1 e crescer de um em um.`,
+          `O número de linha devia ser ${i + 1} e é ${linha.lineNumber}: a numeração tem de começar em 1 e crescer de um em um.`,
           documentNo
         )
       )
+    }
+
+    // Obrigatório na v2, e sem correspondência na v1.5.
+    if (!preenchido(linha.operationType)) {
+      erros.push(v('E01', `${c}.operationType`, 'Falta o tipo de operação da linha.', documentNo))
+    } else if (!eTipoDeOperacao(linha.operationType)) {
+      erros.push(
+        v(
+          'E03',
+          `${c}.operationType`,
+          `Tipo de operação desconhecido: "${linha.operationType}".`,
+          documentNo
+        )
+      )
+    }
+
+    // `operationDate` é obrigatório em GF e FG — os dois documentos que cobrem
+    // um período em vez de um momento.
+    if (exigeDataDeOperacao(documento.documentType)) {
+      if (!preenchido(linha.operationDate)) {
+        erros.push(
+          v(
+            'E01',
+            `${c}.operationDate`,
+            `Falta a data da operação: é obrigatória em documentos do tipo ${documento.documentType}.`,
+            documentNo
+          )
+        )
+      } else if (!eData(linha.operationDate)) {
+        erros.push(
+          v(
+            'E02',
+            `${c}.operationDate`,
+            'A data da operação tem de estar no formato AAAA-MM-DD.',
+            documentNo
+          )
+        )
+      }
     }
 
     if (!eTextoEntre(linha.productCode, 1, 60)) {
@@ -409,7 +474,7 @@ function validarLinhas(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
           v(
             'E02',
             `${c}.${campo}`,
-            `O campo ${campo} tem de ser um número não negativo.`,
+            `O ${rotuloDe(campo)} tem de ser um número não negativo.`,
             documentNo
           )
         )
@@ -417,29 +482,42 @@ function validarLinhas(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
     }
 
     // E15 — débito e crédito são exclusivos.
-    const temDebito = typeof linha.debitAmount === 'number'
-    const temCredito = typeof linha.creditAmount === 'number'
+    const temDebito = typeof linha.debitAmount === 'number' && linha.debitAmount !== 0
+    const temCredito = typeof linha.creditAmount === 'number' && linha.creditAmount !== 0
 
     if (temDebito && temCredito) {
       erros.push(
         v(
           'E15',
           `${c}.debitAmount`,
-          'Só um dos campos debitAmount e creditAmount pode estar preenchido nesta linha.',
+          'Uma linha leva montante a débito ou a crédito, nunca os dois.',
           documentNo
         )
       )
     }
 
-    // E21 — o montante da linha é quantity * unitPriceBase.
-    //
-    // Salta-se quando a linha é uma correcção por taxBase (que tem quantidade
-    // zero e nenhum dos dois montantes, por E19/E43) — aí a fórmula não se
-    // aplica e exigi-la seria contradizer as outras duas regras.
+    /*
+     * E21 — "quantity × unitPriceBase".
+     *
+     * ⚠️ Só se verifica quando a linha NÃO tem desconto (`settlementAmount = 0`).
+     *
+     * A v2 inverteu a semântica dos dois preços face à v1.5: aqui
+     * `unitPriceBase` é o preço "SEM descontos" e `unitPrice` é o preço "COM
+     * descontos". A fórmula do E21 continua a citar `unitPriceBase`, mas o
+     * documento não diz contra que campo o produto deve bater — e com desconto
+     * as duas leituras dão valores diferentes.
+     *
+     * Com desconto zero as duas leituras coincidem, e é esse o único intervalo
+     * onde a verificação é segura. Fora dele, um validador local que escolha mal
+     * rejeita documentos válidos — que é o pior que este ficheiro pode fazer.
+     * Ver `DIVERGENCIAS.md` #V2-09.
+     */
     const montante = temCredito ? linha.creditAmount! : temDebito ? linha.debitAmount! : null
+    const semDesconto = linha.settlementAmount === 0
 
     if (
       montante !== null &&
+      semDesconto &&
       eNumeroNaoNegativo(linha.quantity) &&
       eNumeroNaoNegativo(linha.unitPriceBase)
     ) {
@@ -468,7 +546,7 @@ function validarLinhas(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
       )
     }
 
-    erros.push(...validarImpostos(linha, c, documentNo, cfg))
+    erros.push(...validarImpostos(linha, c, documentNo))
   })
 
   // E13 — uma nota de crédito tem de dizer que documento está a corrigir.
@@ -480,7 +558,7 @@ function validarLinhas(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
         v(
           'E13',
           'lines[].referenceInfo.reference',
-          'Uma nota de crédito tem de indicar, em pelo menos uma linha, a factura de origem a que se refere.',
+          'Uma nota de crédito tem de indicar, em pelo menos uma linha, o documento de origem a que se refere.',
           documentNo
         )
       )
@@ -506,7 +584,7 @@ function validarTotais(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
         v(
           'E02',
           `documentTotals.${campo}`,
-          `O total ${campo} tem de ser um número não negativo.`,
+          `O ${rotuloDe(campo)} tem de ser um número não negativo.`,
           documentNo
         )
       )
@@ -515,8 +593,22 @@ function validarTotais(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
 
   if (erros.length > 0) return erros
 
-  // E24 — o único total cuja fórmula o documento escreve por palavras:
-  // "Soma do valor total sem imposto e do valor total de imposto devido" (1.1.2.12).
+  // A v2 declara `taxPayable` e `grossTotal` com "Max 2 decimals".
+  for (const campo of ['taxPayable', 'grossTotal'] as const) {
+    if (arredondar(totais[campo], 2) !== totais[campo]) {
+      erros.push(
+        v(
+          'E02',
+          `documentTotals.${campo}`,
+          `O ${rotuloDe(campo)} não pode ter mais de 2 casas decimais.`,
+          documentNo
+        )
+      )
+    }
+  }
+
+  // E24 — a única fórmula que o documento escreve por palavras: "soma do valor
+  // total sem imposto e do valor total de imposto".
   const grossEsperado = arredondar(totais.netTotal + totais.taxPayable, casas)
 
   if (!montantesIguais(totais.grossTotal, grossEsperado, casas)) {
@@ -535,14 +627,12 @@ function validarTotais(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
   /*
    * E22 e E23 só se verificam contra LINHAS.
    *
-   * Nos recibos (AR/RC/RG) não há linhas: o documento manda apurar estes totais
-   * "somando os valores dos diferentes documentos origem regularizados pelo
-   * recibo, sendo as NC contabilizadas com sinal negativo" — e esses documentos
-   * de origem estão na AGT, não aqui. Verificar E22/E23 num recibo seria
-   * compará-los contra zero e reprovar todos os recibos válidos.
+   * Nos recibos (`AR`, `RG`) não há linhas: os totais apuram-se somando os
+   * documentos de origem regularizados pelo recibo, e esses estão na AGT, não
+   * aqui. Verificá-los seria compará-los contra zero e reprovar todos os recibos
+   * válidos.
    */
   if (linhas.length > 0) {
-    // E22 — o imposto total é a soma do imposto das linhas.
     const contribuicoes = linhas.flatMap((linha) =>
       (linha.taxes ?? []).map((imposto) => contribuicaoDeImposto(imposto, linha, casas))
     )
@@ -618,7 +708,6 @@ function validarTotais(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
     }
   }
 
-  // Divisa.
   const divisa = totais.currency
   if (divisa) {
     if (!eTextoEntre(divisa.currencyCode, 3, 3)) {
@@ -630,15 +719,6 @@ function validarTotais(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
           documentNo
         )
       )
-    } else if (divisa.currencyCode.toUpperCase() === 'AOA') {
-      erros.push(
-        v(
-          'E03',
-          'documentTotals.currency.currencyCode',
-          'O objecto de divisa não deve ser preenchido quando o pagamento é em AOA.',
-          documentNo
-        )
-      )
     }
 
     if (!eNumeroPositivo(divisa.currencyAmount)) {
@@ -646,7 +726,7 @@ function validarTotais(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
         v(
           'E02',
           'documentTotals.currency.currencyAmount',
-          'O valor na moeda estrangeira tem de ser maior que zero.',
+          'O contra-valor tem de ser maior que zero.',
           documentNo
         )
       )
@@ -663,7 +743,7 @@ function validarTotais(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
       )
     }
 
-    // E25 — o total em AOA tem de bater com o valor na divisa ao câmbio dado.
+    // E25 — o total tem de bater com o valor na divisa ao câmbio dado.
     if (eNumeroPositivo(divisa.currencyAmount) && eNumeroPositivo(divisa.exchangeRate)) {
       const convertido = arredondar(divisa.currencyAmount * divisa.exchangeRate, casas)
 
@@ -686,16 +766,6 @@ function validarTotais(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[
 function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violacao[] {
   const erros: Violacao[] = []
   const documentNo = documento.documentNo
-
-  /*
-   * Lido ANTES da verificação, e não dentro do ramo de erro.
-   *
-   * `eTextoEntre` é um predicado de tipo (`valor is string`), portanto no ramo
-   * negativo o TypeScript estreita um `string` declarado para `never` — e
-   * `never.length` não compila. O tipo diz `string`; o valor que chega aqui vem
-   * de quem chamou a integração e pode ser qualquer coisa. É por isso que a
-   * leitura é defensiva e é feita fora do ramo.
-   */
   const comprimento = typeof documentNo === 'string' ? documentNo.length : 0
 
   if (!eTextoEntre(documentNo, 8, 60)) {
@@ -714,39 +784,43 @@ function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violac
       v(
         'E03',
         'documentStatus',
-        `Estado de documento desconhecido: "${documento.documentStatus}".`,
+        `Estado de documento desconhecido: "${documento.documentStatus}". Na versão 2 só existem "N" (normal) e "C" (correcção).`,
         documentNo
       )
     )
   }
 
-  // O motivo de anulação é obrigatório se, e só se, o documento vai anulado.
-  if (documento.documentStatus === 'A') {
-    if (!preenchido(documento.documentCancelReason)) {
+  /*
+   * `rejectedDocumentNo` faz par com `documentStatus = 'C'`: uma correcção só
+   * faz sentido se disser o que está a corrigir, e o campo não tem outro uso.
+   * A tabela de `listarFacturas` confirma-o — "Required when documentStatus=C".
+   */
+  if (documento.documentStatus === 'C') {
+    if (!preenchido(documento.rejectedDocumentNo)) {
       erros.push(
         v(
           'E01',
-          'documentCancelReason',
-          'Falta o motivo de anulação: o documento é transmitido como anulado.',
+          'rejectedDocumentNo',
+          'Falta a identificação do documento rejeitado: este documento é transmitido como correcção.',
           documentNo
         )
       )
-    } else if (!(documento.documentCancelReason! in MOTIVOS_ANULACAO)) {
+    } else if (!eTextoEntre(documento.rejectedDocumentNo, 8, 60)) {
       erros.push(
         v(
-          'E03',
-          'documentCancelReason',
-          `Motivo de anulação desconhecido: "${documento.documentCancelReason}".`,
+          'E02',
+          'rejectedDocumentNo',
+          'A identificação do documento rejeitado tem de ter entre 8 e 60 caracteres.',
           documentNo
         )
       )
     }
-  } else if (preenchido(documento.documentCancelReason)) {
+  } else if (preenchido(documento.rejectedDocumentNo)) {
     erros.push(
       v(
         'E20',
-        'documentCancelReason',
-        'O motivo de anulação só pode ser preenchido quando o documento é transmitido como anulado.',
+        'rejectedDocumentNo',
+        'O documento rejeitado só pode ser indicado quando este documento é uma correcção.',
         documentNo
       )
     )
@@ -773,14 +847,9 @@ function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violac
     )
   }
 
-  if (!eTimestampLocal(documento.systemEntryDate)) {
+  if (!eTimestampIso(documento.systemEntryDate)) {
     erros.push(
-      v(
-        'E02',
-        'systemEntryDate',
-        'A data de gravação tem de estar em ISO 8601 (AAAA-MM-DDThh:mm:ss).',
-        documentNo
-      )
+      v('E02', 'systemEntryDate', 'A data de gravação tem de estar em ISO 8601.', documentNo)
     )
   }
 
@@ -799,6 +868,15 @@ function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violac
     erros.push(
       v('E01', 'customerTaxID', 'Falta o número de identificação fiscal do cliente.', documentNo)
     )
+  } else if (!eTextoEntre(documento.customerTaxID, 1, 50)) {
+    erros.push(
+      v(
+        'E02',
+        'customerTaxID',
+        'O número de identificação do cliente não pode exceder 50 caracteres.',
+        documentNo
+      )
+    )
   }
 
   if (!eTextoEntre(documento.companyName, 1, 200)) {
@@ -813,8 +891,17 @@ function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violac
     )
   }
 
-  // E26 / E27 — lines e paymentReceipt são mutuamente exclusivos, e qual deles é
-  // obrigatório depende do tipo de documento.
+  /*
+   * E26 / E27 — `lines` e `paymentReceipt` são mutuamente exclusivos.
+   *
+   * A v2 declara os dois como opcionais e diz só que `paymentReceipt` é
+   * "Required for documentType AR or RG". O que fica implícito, e é o que estas
+   * duas regras verificam, é que os campos não se misturam: os erros E26 e E27
+   * existem precisamente para "utilização incorrecta" de cada um.
+   *
+   * Um documento sem nenhum dos dois é recusado com E01 — não tem conteúdo para
+   * tributar, e a única alternativa seria deixá-lo sair vazio.
+   */
   const temLinhas = Array.isArray(documento.lines) && documento.lines.length > 0
   const temRecibo = !!documento.paymentReceipt
 
@@ -824,7 +911,7 @@ function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violac
         v(
           'E26',
           'lines',
-          `O tipo de documento ${documento.documentType} não leva linhas de artigos — leva os dados do recibo (paymentReceipt).`,
+          `O tipo de documento ${documento.documentType} não leva linhas de artigos — leva os dados do recibo.`,
           documentNo
         )
       )
@@ -845,7 +932,7 @@ function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violac
         v(
           'E27',
           'paymentReceipt',
-          `O tipo de documento ${documento.documentType} não leva dados de recibo — leva linhas de artigos.`,
+          `O tipo de documento ${documento.documentType} não leva dados de recibo — só os tipos AR e RG os levam.`,
           documentNo
         )
       )
@@ -922,14 +1009,17 @@ function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violac
       }
 
       if (typeof origem.debitAmount === 'number' && typeof origem.creditAmount === 'number') {
-        erros.push(
-          v(
-            'E15',
-            `${c}.debitAmount`,
-            'Só um dos campos debitAmount e creditAmount pode estar preenchido nesta linha do recibo.',
-            documentNo
+        const ambos = origem.debitAmount !== 0 && origem.creditAmount !== 0
+        if (ambos) {
+          erros.push(
+            v(
+              'E15',
+              `${c}.debitAmount`,
+              'Uma linha do recibo leva montante a débito ou a crédito, nunca os dois.',
+              documentNo
+            )
           )
-        )
+        }
       }
     })
   }
@@ -980,20 +1070,23 @@ function validarDocumento(documento: Documento, cfg: ConfiguracaoMinfin): Violac
   return erros
 }
 
-/** Todas as violações locais de um pedido de registo de facturas. */
+/** Todas as violações locais de um pedido de registo de documentos. */
 export function validarRegistarFactura(
   pedido: PedidoRegistarFactura,
   cfg: ConfiguracaoMinfin
 ): Violacao[] {
-  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: false })
+  const erros = validarEnvelope(pedido, cfg, {
+    exigeJwsSignature: false,
+    identificador: 'submissionUUID',
+  })
 
   if (!Array.isArray(pedido.documents)) {
-    erros.push(v('E01', 'documents', 'Falta a lista de documentos de facturação.'))
+    erros.push(v('E01', 'documents', 'Falta a lista de documentos.'))
     return erros
   }
 
   if (pedido.documents.length === 0) {
-    erros.push(v('E01', 'documents', 'A lista de documentos de facturação está vazia.'))
+    erros.push(v('E01', 'documents', 'A lista de documentos está vazia.'))
   }
 
   if (pedido.documents.length > MAXIMO_DOCUMENTOS) {
@@ -1001,7 +1094,7 @@ export function validarRegistarFactura(
       v(
         'E03',
         'documents',
-        `A chamada leva ${pedido.documents.length} documentos; o máximo previsto é ${MAXIMO_DOCUMENTOS}.`
+        `A chamada leva ${pedido.documents.length} documentos; o máximo é ${MAXIMO_DOCUMENTOS}.`
       )
     )
   }
@@ -1012,20 +1105,20 @@ export function validarRegistarFactura(
       v(
         'E04',
         'numberOfEntries',
-        `O número de facturas declarado (${pedido.numberOfEntries}) não coincide com as ${pedido.documents.length} que vão na chamada.`
+        `O número de documentos declarado (${pedido.numberOfEntries}) não coincide com os ${pedido.documents.length} que vão na chamada.`
       )
     )
   }
 
-  // E09 local: dois documentos com o mesmo número na MESMA chamada. O duplicado
-  // contra o repositório da AGT só eles podem detectar; este é gratuito.
+  // E46 local: dois documentos com o mesmo número na MESMA chamada. O duplicado
+  // contra o repositório da AGT (E09) só eles podem detectar; este é gratuito.
   const vistos = new Map<string, number>()
   pedido.documents.forEach((documento, i) => {
     const anterior = vistos.get(documento.documentNo)
     if (anterior !== undefined) {
       erros.push(
         v(
-          'E09',
+          'E46',
           `documents[${i}].documentNo`,
           `O documento "${documento.documentNo}" aparece duas vezes na mesma chamada (posições ${anterior + 1} e ${i + 1}).`,
           documento.documentNo
@@ -1050,15 +1143,11 @@ export function validarRegistarFactura(
  * ──────────────────────────────────────────────────────────────────────────── */
 
 export function validarObterEstado(pedido: PedidoObterEstado, cfg: ConfiguracaoMinfin): Violacao[] {
-  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: true })
+  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: true, identificador: null })
 
   if (!preenchido(pedido.requestID)) {
     erros.push(
-      v(
-        'E01',
-        'requestID',
-        'Falta o identificador do pedido de registo devolvido por registarFactura.'
-      )
+      v('E01', 'requestID', 'Falta o identificador do pedido devolvido por registarFactura.')
     )
   } else if (!eTextoEntre(String(pedido.requestID), 1, 15)) {
     erros.push(v('E02', 'requestID', 'O identificador do pedido não pode exceder 15 caracteres.'))
@@ -1071,7 +1160,10 @@ export function validarListarFacturas(
   pedido: PedidoListarFacturas,
   cfg: ConfiguracaoMinfin
 ): Violacao[] {
-  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: true })
+  const erros = validarEnvelope(pedido, cfg, {
+    exigeJwsSignature: true,
+    identificador: 'submissionGUID',
+  })
 
   if (!eData(pedido.queryStartDate)) {
     erros.push(
@@ -1093,6 +1185,26 @@ export function validarListarFacturas(
     erros.push(v('E03', 'queryStartDate', 'A data inicial da pesquisa é posterior à data final.'))
   }
 
+  if (preenchido(pedido.tipoListagem) && !(pedido.tipoListagem! in TIPOS_DE_LISTAGEM)) {
+    erros.push(
+      v(
+        'E03',
+        'tipoListagem',
+        `Tipo de listagem desconhecido: "${pedido.tipoListagem}". Use EMITIDAS ou RECEBIDAS.`
+      )
+    )
+  }
+
+  // A página é base 0 — um `page: 1` num sistema que conta de 1 salta a primeira
+  // página inteira sem dar erro nenhum.
+  if (pedido.page !== undefined && pedido.page !== null && !eInteiroDesde(pedido.page, 0)) {
+    erros.push(v('E02', 'page', 'O número de página tem de ser um inteiro a partir de 0.'))
+  }
+
+  if (pedido.size !== undefined && pedido.size !== null && !eInteiroDesde(pedido.size, 1)) {
+    erros.push(v('E02', 'size', 'O tamanho da página tem de ser um inteiro a partir de 1.'))
+  }
+
   return erros
 }
 
@@ -1100,12 +1212,17 @@ export function validarConsultarFactura(
   pedido: PedidoConsultarFactura,
   cfg: ConfiguracaoMinfin
 ): Violacao[] {
-  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: true })
+  const erros = validarEnvelope(pedido, cfg, {
+    exigeJwsSignature: true,
+    identificador: 'submissionUUID',
+  })
 
   if (!preenchido(pedido.documentNo)) {
-    erros.push(v('E01', 'documentNo', 'Falta a identificação da factura a consultar.'))
+    erros.push(v('E01', 'documentNo', 'Falta a identificação do documento a consultar.'))
   } else if (!eTextoEntre(pedido.documentNo, 1, 60)) {
-    erros.push(v('E02', 'documentNo', 'A identificação da factura não pode exceder 60 caracteres.'))
+    erros.push(
+      v('E02', 'documentNo', 'A identificação do documento não pode exceder 60 caracteres.')
+    )
   }
 
   return erros
@@ -1123,15 +1240,10 @@ export function validarSolicitarSerie(
   cfg: ConfiguracaoMinfin,
   agora: Date = new Date()
 ): Violacao[] {
-  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: true })
-
-  if (!eTextoEntre(pedido.seriesCode, 3, 60)) {
-    erros.push(v('E02', 'seriesCode', 'O código da série tem de ter entre 3 e 60 caracteres.'))
-  } else if (!/^[A-Za-z0-9]+$/.test(pedido.seriesCode)) {
-    erros.push(
-      v('E32', 'seriesCode', `O código da série "${pedido.seriesCode}" tem de ser alfanumérico.`)
-    )
-  }
+  const erros = validarEnvelope(pedido, cfg, {
+    exigeJwsSignature: true,
+    identificador: 'submissionUUID',
+  })
 
   if (!eInteiroDesde(pedido.seriesYear, 1)) {
     erros.push(v('E02', 'seriesYear', 'O ano de emissão da série tem de ser um inteiro.'))
@@ -1143,41 +1255,38 @@ export function validarSolicitarSerie(
     )
   }
 
-  if (!eInteiroDesde(pedido.firstDocumentNumber, 1)) {
+  if (!preenchido(pedido.establishmentNumber)) {
+    erros.push(v('E01', 'establishmentNumber', 'Falta a identificação do estabelecimento.'))
+  } else if (!eTextoEntre(pedido.establishmentNumber, 1, 200)) {
     erros.push(
       v(
         'E02',
-        'firstDocumentNumber',
-        'O primeiro número da série tem de ser um inteiro a partir de 1.'
+        'establishmentNumber',
+        'A identificação do estabelecimento tem de ter entre 1 e 200 caracteres.'
       )
     )
   }
 
-  // E32 — o código da série tem de conter o ano, com 2 ou 4 dígitos.
-  if (eTextoEntre(pedido.seriesCode, 3, 60) && eInteiroDesde(pedido.seriesYear, 1)) {
-    const ano4 = String(pedido.seriesYear)
-    const ano2 = ano4.slice(-2)
-
-    if (!pedido.seriesCode.includes(ano4) && !pedido.seriesCode.includes(ano2)) {
-      erros.push(
-        v(
-          'E32',
-          'seriesCode',
-          `O código da série "${pedido.seriesCode}" tem de conter o ano de emissão (${ano4} ou ${ano2}).`
-        )
+  if (!preenchido(pedido.seriesContingencyIndicator)) {
+    erros.push(v('E01', 'seriesContingencyIndicator', 'Falta o indicador de regime da série.'))
+  } else if (!(pedido.seriesContingencyIndicator in REGIMES_DE_SERIE)) {
+    erros.push(
+      v(
+        'E03',
+        'seriesContingencyIndicator',
+        `Indicador de regime desconhecido: "${pedido.seriesContingencyIndicator}". Use "N" (normal) ou "C" (contingência).`
       )
-    }
+    )
   }
 
   /*
    * E33 — que anos é que se podem pedir.
    *
-   * "De 1 de Janeiro até 15 de Dezembro é possível criar séries somente para o
-   * ano de sistema, após essa data é possível criar séries para o ano de sistema
-   * e para o ano imediatamente posterior" (1.5.2).
+   * "Antes de 15 de Dezembro: só o ano de sistema; depois dessa data: o ano de
+   * sistema e o seguinte."
    *
-   * "Após essa data" lê-se como a partir de 15 de Dezembro inclusive: o dia 15
-   * é o limite escrito de um intervalo que começa a 1 de Janeiro, e um intervalo
+   * "Após essa data" lê-se como a partir de 15 de Dezembro inclusive: o dia 15 é
+   * o limite escrito de um intervalo que começa a 1 de Janeiro, e um intervalo
    * que exclui as duas pontas deixava o próprio dia 15 sem regra nenhuma.
    */
   if (eInteiroDesde(pedido.seriesYear, 1)) {
@@ -1201,11 +1310,50 @@ export function validarSolicitarSerie(
   return erros
 }
 
-export function validarConfirmarRejeitar(
-  pedido: PedidoConfirmarRejeitar,
+export function validarListarSeries(
+  pedido: PedidoListarSeries,
   cfg: ConfiguracaoMinfin
 ): Violacao[] {
-  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: true })
+  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: true, identificador: null })
+
+  if (!preenchido(pedido.establishmentNumber)) {
+    erros.push(
+      v(
+        'E01',
+        'establishmentNumber',
+        'Falta a identificação do estabelecimento: é obrigatória mesmo sem outros filtros.'
+      )
+    )
+  }
+
+  if (preenchido(pedido.seriesCode) && !eTextoEntre(pedido.seriesCode, 3, 60)) {
+    erros.push(v('E02', 'seriesCode', 'O código da série tem de ter entre 3 e 60 caracteres.'))
+  }
+
+  if (preenchido(pedido.seriesStatus) && !(pedido.seriesStatus! in ESTADOS_SERIE)) {
+    erros.push(
+      v(
+        'E03',
+        'seriesStatus',
+        `Estado de série desconhecido: "${pedido.seriesStatus}". Use A, U ou F.`
+      )
+    )
+  }
+
+  if (preenchido(pedido.documentType) && !eTipoDocumento(pedido.documentType)) {
+    erros.push(
+      v('E03', 'documentType', `Tipo de documento desconhecido: "${pedido.documentType}".`)
+    )
+  }
+
+  return erros
+}
+
+export function validarValidarDocumento(
+  pedido: PedidoValidarDocumento,
+  cfg: ConfiguracaoMinfin
+): Violacao[] {
+  const erros = validarEnvelope(pedido, cfg, { exigeJwsSignature: true, identificador: null })
 
   if (!preenchido(pedido.documentNo)) {
     erros.push(
@@ -1226,6 +1374,51 @@ export function validarConfirmarRejeitar(
       )
     )
   }
+
+  if (preenchido(pedido.deductAllVAT) && !['AD', 'ND', 'LD'].includes(pedido.deductAllVAT!)) {
+    erros.push(
+      v(
+        'E03',
+        'deductAllVAT',
+        `Valor desconhecido: "${pedido.deductAllVAT}". Use AD (tudo dedutível), ND (nada) ou LD (linha a linha).`
+      )
+    )
+  }
+
+  // E47 — os dois campos de dedução são exclusivos.
+  if (preenchido(pedido.deductibleVATPercentage) && preenchido(pedido.nonDeductibleAmount)) {
+    erros.push(
+      v(
+        'E47',
+        'deductibleVATPercentage',
+        'Indique a percentagem de IVA dedutível ou o montante não dedutível, nunca os dois.'
+      )
+    )
+  }
+
+  ;(pedido.deductibleVATLines ?? []).forEach((linha, i) => {
+    const c = `deductibleVATLines[${i}]`
+
+    if (!eInteiroDesde(linha.lineNo, 1)) {
+      erros.push(v('E02', `${c}.lineNo`, 'O número de linha tem de ser um inteiro a partir de 1.'))
+    }
+
+    if (linha.deductLineVAT !== 'S' && linha.deductLineVAT !== 'N') {
+      erros.push(
+        v('E03', `${c}.deductLineVAT`, `Valor desconhecido: "${linha.deductLineVAT}". Use S ou N.`)
+      )
+    }
+
+    if (
+      preenchido(linha.applyProRata) &&
+      linha.applyProRata !== 'S' &&
+      linha.applyProRata !== 'N'
+    ) {
+      erros.push(
+        v('E03', `${c}.applyProRata`, `Valor desconhecido: "${linha.applyProRata}". Use S ou N.`)
+      )
+    }
+  })
 
   return erros
 }

@@ -1,19 +1,26 @@
 /**
  * Sistemas de imposto, códigos de imposto e retenções na fonte.
  *
- * Fonte: secções 1.1.2.8 (array taxes) e 1.1.2.14 (array withholdingTaxList).
+ * Fonte: documentação do Portal do Parceiro da AGT, versão 2 — tabelas do
+ * objecto `tax` e do array `withholdingTaxList` em `registarFactura`.
  */
 
-/** `taxType` (1.1.2.8) — "minlength": 2, "maxlength": 3. */
+/**
+ * `taxType` — `minlength: 2, maxlength: 4`.
+ *
+ * ⚠️ Cinco valores na v2. O PDF v1.5 tinha quatro: falta-lhe o `CEOC`, e
+ * declarava `maxlength: 3`, que não chega para `CEOC`.
+ */
 export const TIPOS_IMPOSTO = {
   IVA: 'Imposto sobre o Valor Acrescentado',
   IS: 'Imposto de Selo',
   IEC: 'Imposto Especial de Consumo',
-  NS: 'Não sujeito a IVA ou IS',
+  CEOC: 'Contribuição Especial sobre Operações Cambiais',
+  NS: 'Não sujeito a imposto',
 } as const
 export type TipoImposto = keyof typeof TIPOS_IMPOSTO
 
-/** `taxCode` quando `taxType = IVA` (1.1.2.8). Conjunto fechado. */
+/** `taxCode` quando `taxType = IVA`. Conjunto fechado. */
 export const CODIGOS_IVA = {
   NOR: 'Taxa normal',
   INT: 'Taxa intermédia',
@@ -24,35 +31,37 @@ export const CODIGOS_IVA = {
 export type CodigoIva = keyof typeof CODIGOS_IVA
 
 /**
- * `taxCode` fora do IVA NÃO é um conjunto fechado:
+ * O código que marca uma linha como isenta — e que, na v2, é o que torna
+ * `taxExemptionCode` obrigatório.
  *
- * - `IS`  → a verba do Imposto de Selo (anexo 2.3: "1", "7.1", "20.4.2", ...) ou `ISE`.
- * - `IEC` → o código pautal (anexo 2.2: "2202.10.00", "2208.30.00", ...) ou `ISE`.
- *
- * Os dois anexos são tabelas legais que mudam por diploma, e congelá-las aqui em
- * TypeScript garantia só uma coisa: que uma verba nova passava a ser recusada
- * pelo NOSSO validador antes sequer de chegar à AGT. Validamos a FORMA (2 a 10
- * caracteres, e `ISE` sempre aceite) e deixamos o valor à AGT, que é quem tem a
- * tabela verdadeira. Ver `DIVERGENCIAS.md` #RN-07.
+ * ⚠️ Mudança de regra face ao PDF v1.5, e das que mordem: o PDF exigia o código
+ * de isenção quando `taxType = NS`; a v2 exige-o quando **`taxCode = ISE`**.
+ * São condições diferentes, sobre campos diferentes. Ver `DIVERGENCIAS.md`
+ * #V2-04.
  */
 export const CODIGO_ISENTO = 'ISE'
 
+/**
+ * `taxCode` fora do IVA NÃO é um conjunto fechado:
+ *
+ * - `IS`  → a verba do Imposto de Selo ("1", "7.1", "20.4.2", ...) ou `ISE`.
+ * - `IEC` → o código pautal ("2202.10.00", "2208.30.00", ...) ou `ISE`.
+ *
+ * Os dois são tabelas legais que mudam por diploma, e congelá-las aqui em
+ * TypeScript garantia só uma coisa: que uma verba nova passava a ser recusada
+ * pelo NOSSO validador antes sequer de chegar à AGT. Validamos a FORMA (2 a 10
+ * caracteres, e `ISE` sempre aceite) e deixamos o valor à AGT, que é quem tem a
+ * tabela verdadeira.
+ */
 export function codigoDeImpostoValido(
   tipo: TipoImposto,
   codigo: string | null | undefined
 ): boolean {
-  if (tipo === 'NS') {
-    // O documento não define `taxCode` para NS. Aceitamos ausente; se vier, tem
-    // de respeitar a forma genérica.
-    if (codigo === null || codigo === undefined || codigo === '') return true
-    return codigo.length >= 2 && codigo.length <= 10
-  }
-
   if (codigo === null || codigo === undefined || codigo === '') {
-    // 1.1.2.8: "de preenchimento obrigatório dependendo do valor preenchido no
-    // campo taxType". Para IVA é sempre exigido — os cinco valores cobrem todos
-    // os casos, incluindo isenção. Para IS/IEC o próprio texto diz
-    // "preenchido opcionalmente".
+    // A v2 declara `taxCode` como opcional ("No"), com a nota de que é
+    // "de preenchimento obrigatório dependendo do valor preenchido no campo
+    // taxType". Para IVA é sempre exigido — os cinco valores cobrem todos os
+    // casos, incluindo a isenção. Para os restantes, aceita-se ausente.
     return tipo !== 'IVA'
   }
 
@@ -62,9 +71,9 @@ export function codigoDeImpostoValido(
 }
 
 /**
- * `taxCountryRegion` (1.1.2.8) — ISO 3166-1 alpha-2, mais um único valor que não
- * é um país: `AO-CAB`, a região de Cabinda. É por isso que o campo tem
- * "maxlength": 6 e não 2.
+ * `taxCountryRegion` — ISO 3166-1 alpha-2, mais um único valor que não é um
+ * país: `AO-CAB`, a região de Cabinda. É por isso que o campo tem
+ * `maxlength: 6` e não 2.
  */
 export const REGIAO_CABINDA = 'AO-CAB'
 
@@ -74,13 +83,12 @@ export function regiaoDeImpostoValida(valor: string): boolean {
 }
 
 /**
- * `withholdingTaxType` (1.1.2.14) — retenção na fonte / cativação.
+ * `withholdingTaxType` — retenção na fonte / cativação.
  *
- * ⚠️ O documento declara "maxLength": 3 e depois lista `IRPC` e `IRPS`, que têm
- * 4 caracteres. Um dos dois está errado e não se sabe qual. Aceitamos os nove
- * valores da lista (a lista é mais específica que o atributo) e registamos a
- * divergência — se a AGT validar pelo comprimento, `IRPC`/`IRPS` devolvem E03 e
- * é preciso perguntar-lhes qual vale. Ver `DIVERGENCIAS.md` #C-06.
+ * ⚠️ Dez valores na v2 (o `CFQA` é novo face ao PDF v1.5). E o campo continua
+ * declarado com `maxLength: 3` enquanto lista `IRPC`, `IRPS` e `CFQA`, todos de
+ * 4 caracteres — a mesma contradição que o PDF já tinha, agora com mais um
+ * valor a violá-la. Ver `DIVERGENCIAS.md` #V2-06.
  */
 export const TIPOS_RETENCAO = {
   IRT: 'Imposto sobre os Rendimentos do Trabalho',
@@ -90,10 +98,11 @@ export const TIPOS_RETENCAO = {
   IP: 'Imposto Predial',
   IAC: 'Imposto sobre Aplicação de Capitais',
   OU: 'Outros',
-  IRPC: 'Imposto sobre o rendimento de pessoas colectivas (impostos futuros)',
-  IRPS: 'Imposto sobre o rendimento de pessoas singulares (impostos futuros)',
+  IRPC: 'Imposto sobre o rendimento de pessoas colectivas',
+  IRPS: 'Imposto sobre o rendimento de pessoas singulares',
+  CFQA: 'Contribuição para a Formação de Quadros Angolanos',
 } as const
 export type TipoRetencao = keyof typeof TIPOS_RETENCAO
 
-/** Os que excedem o "maxLength": 3 declarado — ver aviso acima. */
-export const RETENCOES_ACIMA_DO_LIMITE_DECLARADO: TipoRetencao[] = ['IRPC', 'IRPS']
+/** Os que excedem o `maxLength: 3` declarado — ver aviso acima. */
+export const RETENCOES_ACIMA_DO_LIMITE_DECLARADO: TipoRetencao[] = ['IRPC', 'IRPS', 'CFQA']

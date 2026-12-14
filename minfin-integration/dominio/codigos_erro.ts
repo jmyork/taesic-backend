@@ -1,43 +1,36 @@
 /**
- * Catálogo de códigos de erro do Blueprint.
+ * Catálogo de códigos de erro da API v2.
  *
  * ── Porque é que isto está indexado POR SERVIÇO ───────────────────────────────
  *
- * Porque o mesmo código não quer dizer o mesmo em todos os serviços. Não é uma
- * suposição — está no documento, e foi verificado tabela a tabela:
+ * Porque o mesmo código não quer dizer o mesmo em todos os serviços. Não é
+ * suposição — está na documentação do portal, e foi verificado página a página:
  *
  *   E06  registarFactura  → "A data de criação do pedido «creationDate» não está
- *                            dentro do período permitido" (1.1.4)
+ *                            dentro do período permitido"
  *        solicitarSerie   → "Contribuinte não aderiu à facturação electrónica"
- *                            (1.5.3.2)
  *
- *   E31  listarFacturas   → "Assinatura do produtor ≠ Certificação do Software"
- *                            (1.3.4)
- *        solicitarSerie   → "Código de série de numeração já se encontra em
- *                            utilização para o contribuinte" (1.5.3.2)
+ *   E31  listarFacturas   → "Assinatura do produtor ≠ registos de certificação"
+ *        solicitarSerie   → "Código de série já em utilização para o contribuinte"
  *
- *   E39  listarFacturas   → "Assinatura do produtor ≠ processo de Certificação"
- *        os restantes     → o mesmo texto, mas onde listarFacturas usa E40 os
- *                            outros serviços usam E39 para outra coisa (1.3.4 é
- *                            a única tabela das quatro que não menciona E40, e
- *                            repete a mesma descrição em duas linhas).
+ *   E39  listarFacturas   → "Assinatura do produtor ≠ processo de certificação"
+ *        os restantes     → o mesmo texto, mas onde `listarFacturas` usa E39 os
+ *                            outros usam E40 para a assinatura DA CHAMADA
  *
  * Um `Record<codigo, descricao>` único era mais simples de escrever e daria a
- * mensagem errada ao utilizador exactamente nos casos em que ela importa. Ver
- * `DIVERGENCIAS.md` #C-04.
+ * mensagem errada exactamente nos casos em que ela importa.
  *
- * ── Sobre a coluna "Regra de negócio" (FE-RNG-xxx) ────────────────────────────
+ * ── Nota sobre a reconstrução a partir do PDF v1.5 ────────────────────────────
  *
- * NÃO está aqui. Na tabela 1.1.4 do PDF essa coluna está desalinhada da coluna
- * dos códigos — há uma linha (`FE-RNG-002`) sem código nem descrição, o que
- * desfaz o par a partir daí. O que é reconstruível com confiança é
- * código → descrição, e foi confirmado em cinco tabelas independentes do próprio
- * documento (1.2.4, 1.3.4, 1.4.4, 1.5.3.2, 1.6.4) que coincidem nos códigos que
- * partilham. Inventar a coluna FE-RNG só para a ter era pôr no código uma
- * correspondência que ninguém verificou.
+ * A tabela de `registarFactura` deste ficheiro foi originalmente reconstruída da
+ * extracção do PDF "Blueprint v1.5", onde a coluna das regras de negócio está
+ * desalinhada da dos códigos. A documentação do portal v2 publica a mesma tabela
+ * já alinhada, e **confirma a reconstrução código a código** — incluindo o par
+ * `E08`/`E39`, que era o ponto onde o desalinhamento se notava. A única
+ * diferença é o `E46`, novo na v2.
  */
 
-/** Nomes dos sete serviços, tal como aparecem nos endpoints. */
+/** Os sete serviços com schema publicado no portal. */
 export const SERVICOS = [
   'registarFactura',
   'obterEstado',
@@ -45,49 +38,79 @@ export const SERVICOS = [
   'consultarFactura',
   'solicitarSerie',
   'listarSeries',
-  'confirmarRejeitarDocumento',
+  'validarDocumento',
 ] as const
 export type Servico = (typeof SERVICOS)[number]
 
-/** Secção 1.1.4 — `registarFactura`. */
+/**
+ * Serviços que a página "Serviços Especificados" lista mas que **não têm página
+ * de especificação** no portal — sem schema de pedido, de resposta, nem tabela
+ * de erros.
+ *
+ * Estão aqui nomeados de propósito: é a diferença entre "esquecemo-nos" e
+ * "sabemos que existem e não há por onde os implementar". Ver `DIVERGENCIAS.md`
+ * #V2-01.
+ */
+export const SERVICOS_SEM_ESPECIFICACAO = [
+  'anularFactura',
+  'estenderSerie',
+  'comunicarInventario',
+  'submeterInventario',
+  'comunicarServicosEstrangeiro',
+] as const
+export type ServicoSemEspecificacao = (typeof SERVICOS_SEM_ESPECIFICACAO)[number]
+
+/** `registarFactura`. */
 const REGISTAR_FACTURA: Record<string, string> = {
-  E01: 'Falta de parâmetro <parâmetro>',
-  E02: 'Formato inválido do parâmetro <parâmetro> (<valor do parâmetro>).',
-  E03: 'Valor não esperado do parâmetro <parâmetro> (<valor do parâmetro>).',
-  E04: 'Número de facturas especificado no parâmetro "numberOfEntries" não coincide com o número de ocorrências do array "documents".',
+  E01: 'Falta de parâmetro <parâmetro>.',
+  E02: 'Formato inválido do parâmetro <parâmetro>.',
+  E03: 'Valor não esperado do parâmetro <parâmetro>.',
+  E04: 'O número de documentos declarado em "numberOfEntries" não coincide com o número de ocorrências do array "documents".',
   E05: 'Número fiscal do emissor especificado no parâmetro <parâmetro> não possui actividade registada no sistema da AGT.',
   E06: 'A data de criação do pedido especificado no parâmetro "creationDate" não está dentro do período permitido.',
-  E07: 'Software de facturação especificado no parâmetro "softwareValidationNo" não está certificado.',
+  E07: 'Software de facturação especificado no parâmetro "softwareValidationNumber" não está certificado.',
   E08: 'A assinatura do Produtor de Software "jwsSoftwareSignature" não está de acordo com a informação transmitida.',
-  E09: 'Factura especificada no parâmetro <parâmetro> já consta no repositório do sistema.',
-  E10: 'Incorrecta especificação do contribuinte no preenchimento dos parâmetros "customerTaxID", "taxIDNumber" e "taxIDCountry".',
+  E09: 'Documento especificado no parâmetro <parâmetro> já consta no repositório do sistema.',
+  E10: 'Incorrecta especificação do contribuinte no preenchimento dos parâmetros de identificação do cliente.',
   E11: 'Número fiscal Angolano especificado no parâmetro <parâmetro> é desconhecido no sistema da AGT.',
-  E12: 'Incorrecto número de linha de artigo na factura preenchido no parâmetro "lineNo", originando repetição ou quebra de sequência.',
-  E13: 'São esperados documentos de facturação de referência para a factura transmitida, os quais não foram especificados no parâmetro "referenceList".',
-  E14: 'Documento de referência preenchido no parâmetro "referenceNo" é desconhecido do sistema.',
+  E12: 'Incorrecto número de linha de artigo preenchido no parâmetro "lineNumber", originando repetição ou quebra de sequência.',
+  E13: 'É esperado documento de facturação de referência para o documento transmitido, e não foi especificado.',
+  E14: 'Documento de referência preenchido é desconhecido do sistema.',
   E15: 'Não podem ser especificados em simultâneo os parâmetros <parâmetro1> e <parâmetro2>.',
-  E16: 'A soma dos valores a crédito para as diferentes linhas de um documento de facturação deve ser obrigatoriamente inferior à soma dos valores a débito quando se trata de uma nota de crédito.',
-  E17: 'A soma dos valores a crédito para as diferentes linhas de um documento de facturação deve ser obrigatoriamente superior à soma dos valores a débito quando se trata de um documento diferente de nota de crédito.',
+  E16: 'Numa nota de crédito, a soma dos valores a crédito das linhas tem de ser inferior à soma dos valores a débito.',
+  E17: 'Num documento diferente de nota de crédito, a soma dos valores a crédito das linhas tem de ser superior à soma dos valores a débito.',
   E18: 'Combinação não permitida dos campos <parâmetro1>, <parâmetro2>, <parâmetro3>, <parâmetro4>.',
-  E19: 'O campo "taxBase" não pode estar especificado simultaneamente com um dos campos "debitAmount" ou "creditAmount".',
+  E19: 'O campo "taxBase" não pode estar especificado simultaneamente com "debitAmount" ou "creditAmount".',
   E20: 'Combinação não permitida dos campos <parâmetro1>, <parâmetro2>.',
-  E21: 'Valor do campo <parâmetro1> não coincide com a aplicação da fórmula: quantity * unitPriceBase.',
-  E22: 'Valor total de impostos da factura "taxPayable" não corresponde à soma dos impostos de todas as linhas.',
-  E23: 'Valor total do documento sem impostos "netPayable" não corresponde à soma dos valores sem impostos de todas as linhas.',
-  E24: 'Valor total do documento com impostos "grossPayable" não corresponde à soma dos valores com impostos de todas as linhas.',
-  E25: 'Valor registado na factura no campo "grossTotal" não corresponde ao valor na divisa utilizada no pagamento ao câmbio da divisa.',
-  E26: 'Utilização incorrecta do campo "lines" para o tipo de factura (<valor do parâmetro>).',
-  E27: 'Utilização incorrecta do campo "paymentReceipt" para o tipo de factura (<valor do parâmetro>).',
+  E21: 'Valor do campo <parâmetro> não coincide com a aplicação da fórmula: quantity × unitPriceBase.',
+  E22: 'Valor total de impostos do documento "taxPayable" não corresponde à soma dos impostos de todas as linhas.',
+  E23: 'Valor total do documento sem impostos "netTotal" não corresponde à soma dos valores sem impostos de todas as linhas.',
+  E24: 'Valor total do documento com impostos "grossTotal" não corresponde à soma dos valores com impostos de todas as linhas.',
+  E25: 'Valor registado no campo "grossTotal" não corresponde ao valor na divisa utilizada ao câmbio indicado.',
+  E26: 'Utilização incorrecta do campo "lines" para este tipo de documento.',
+  E27: 'Utilização incorrecta do campo "paymentReceipt" para este tipo de documento.',
   E28: 'Número fiscal do emissor especificado no parâmetro <parâmetro> não aderiu à facturação electrónica no sistema da AGT.',
-  E29: 'A data de emissão do documento de facturação "documentDate" é anterior à data de adesão do contribuinte à facturação electrónica.',
-  E39: 'Os dados constantes na assinatura do Produtor de Software "jwsSoftwareSignature" não estão de acordo com a informação constante no processo de Certificação do Software.',
-  E40: 'Os dados constantes na assinatura da chamada do serviço "jwsSignature" não estão de acordo com a informação constante na chamada do serviço.',
-  E41: 'A soma dos valores a regularizar assinalados nos campos "debitAmount"/"creditAmount" para o documento dado em "OriginatingON" excede o montante remanescente do referido documento.',
-  E42: 'A soma dos valores a anular/devolver assinalada no campo "debitAmount"/"creditAmount" para o mesmo documento base dado em "reference" excede o montante ainda não anulado/devolvido do referido documento.',
-  E43: 'Quantidade de artigos/serviços assinalados no campo "quantity" deverá ser zero para aplicações de correcções com o campo "taxBase".',
+  E29: 'A data de emissão do documento "documentDate" é anterior à data de adesão do contribuinte à facturação electrónica.',
+  E39: 'Os dados constantes na assinatura do Produtor de Software "jwsSoftwareSignature" não estão de acordo com o processo de Certificação do Software.',
+  E40: 'Os dados constantes na assinatura da chamada do serviço "jwsSignature" não estão de acordo com a informação da chamada.',
+  E41: 'A soma dos valores a regularizar para o documento dado em "OriginatingON" excede o montante remanescente do referido documento.',
+  E42: 'A soma dos valores a anular/devolver para o mesmo documento base excede o montante ainda não anulado/devolvido.',
+  E43: 'A quantidade assinalada no campo "quantity" deverá ser zero para correcções com o campo "taxBase".',
+  E46: 'A emissão de documentos com o mesmo número não é aceite.',
 }
 
-/** Secções 1.2.4, 1.4.4 e 1.6.4 — as três tabelas que coincidem exactamente. */
+/** Erros de CHAMADA, comuns às tabelas de saída dos serviços de consulta. */
+const CHAMADA: Record<string, string> = {
+  E93: 'Documento desconhecido.',
+  E94: 'Erro na chamada: NIF diferente.',
+  E95: 'Erro na chamada: NIF emissor diferente.',
+  E96: 'Erro na chamada: solicitação ainda em processamento, ou solicitação mal efectuada (erro de estrutura).',
+  E97: 'Erro na chamada: solicitação prematura.',
+  E98: 'Erro na chamada: demasiadas solicitações repetidas.',
+  E99: 'Outro erro não detalhado.',
+}
+
+/** `obterEstado`, `consultarFactura` e `listarSeries` partilham esta tabela. */
 const ASSINATURAS: Record<string, string> = {
   E08: REGISTAR_FACTURA.E08,
   E39: REGISTAR_FACTURA.E39,
@@ -95,60 +118,42 @@ const ASSINATURAS: Record<string, string> = {
 }
 
 /**
- * Secção 1.3.4 — `listarFacturas`. A tabela anómala: usa E31 onde as outras usam
- * E39, usa E39 onde as outras usam E40, e não menciona E40 de todo.
+ * `listarFacturas`. A tabela anómala, e continua anómala na v2: usa E31 onde as
+ * outras usam E39, usa E39 onde as outras usam E40, e não menciona E40 de todo.
  */
 const LISTAR_FACTURAS: Record<string, string> = {
   E08: REGISTAR_FACTURA.E08,
-  E31: 'Os dados constantes na assinatura do Produtor de Software "jwsSoftwareSignature" não estão de acordo com a informação constante na Certificação do Software.',
+  E31: 'Os dados constantes na assinatura do Produtor de Software não estão de acordo com os registos de Certificação do Software.',
   E39: REGISTAR_FACTURA.E39,
-  // Não documentado para este serviço, mas incluído porque é o código que todos
-  // os outros serviços usam para a mesma falha e é plausível que apareça na
-  // mesma. Nunca deve produzir uma mensagem pior do que "erro desconhecido".
+  // Não documentado para este serviço, mas é o código que todos os outros usam
+  // para a mesma falha. Nunca deve produzir uma mensagem pior que "desconhecido".
   E40: REGISTAR_FACTURA.E40,
 }
 
-/** Secção 1.5.3.2 — `solicitarSerie`. */
+/** `solicitarSerie` (e, por extensão, `estenderSerie`). */
 const SOLICITAR_SERIE: Record<string, string> = {
   E06: 'Contribuinte especificado no parâmetro <parâmetro> não aderiu à facturação electrónica no sistema da AGT.',
   E08: REGISTAR_FACTURA.E08,
   E30: 'Contribuinte especificado no parâmetro <parâmetro> não possui actividade registada no sistema da AGT.',
-  E31: 'Código de série de numeração (<valor do parâmetro1>) já se encontra em utilização para o contribuinte (<valor do parâmetro2>).',
-  E32: 'Código de série mal construído (<valor do parâmetro>), deverá conter o ano de emissão com 2 ou 4 dígitos.',
-  E33: 'Ano de emissão da série deve coincidir com o ano da data de sistema (solicitações anteriores a 15 de Dezembro).',
-  E34: 'Série da factura é inexistente para o contribuinte.',
-  E35: 'A factura que se pretende criar refere-se a uma série de numeração de documentos de facturação não electrónicos.',
-  E36: 'O Software de Facturação que está a gerar a factura não coincide com o Software de Facturação que gerou a série.',
-  E37: 'O tipo de factura a emitir não coincide com o tipo de factura que foi destinada a série de facturação.',
-  E38: 'O ano de emissão da factura não coincide com o ano de emissão a que se refere a série de facturas.',
+  E31: 'Código de série de numeração já se encontra em utilização para o contribuinte.',
+  E32: 'Código de série mal construído: deverá conter o ano de emissão com 2 ou 4 dígitos.',
+  E33: 'O ano da série tem de coincidir com o ano do sistema em solicitações anteriores a 15 de Dezembro.',
+  E34: 'Série inexistente para o contribuinte.',
+  E35: 'A série indicada destina-se a documentos de facturação não electrónicos.',
+  E36: 'O Software de Facturação que está a emitir não coincide com o que criou a série.',
+  E37: 'O tipo de documento a emitir não coincide com o tipo a que a série se destina.',
+  E38: 'O ano de emissão do documento não coincide com o ano da série.',
   E39: REGISTAR_FACTURA.E39,
   E40: REGISTAR_FACTURA.E40,
+  E48: 'Estabelecimento desconhecido: tem de estar previamente registado.',
+  E49: 'O estabelecimento da extensão de série não coincide com o da criação original.',
 }
 
-/** Secção 1.7.4 — `confirmarRejeitarDocumento`. */
-const CONFIRMAR_REJEITAR: Record<string, string> = {
-  E44: 'O estado do documento de facturação não permite a acção de confirmação do documento pelo adquirente.',
-  E45: 'O estado do documento de facturação não permite a acção de rejeição do documento pelo adquirente.',
-}
-
-/**
- * Erros de CHAMADA, não de conteúdo. Vêm das tabelas de "Parâmetros de Saída"
- * (1.2.3, 1.3.3, 1.4.3, 1.7.3) e não das tabelas de erro, e é por isso que não
- * aparecem em nenhum dos catálogos acima.
- *
- * ⚠️ E96 tem DUAS descrições no mesmo serviço (1.2.3): com HTTP 422 é
- * "solicitação ainda em processamento" — um estado transitório, repetir mais
- * tarde; com HTTP 400 é "erro de estrutura" — um defeito nosso, repetir nunca.
- * A distinção só existe no código HTTP, e por isso `descreverErroDeChamada()`
- * exige-o. Ver `DIVERGENCIAS.md` #C-05.
- */
-const CHAMADA: Record<string, string> = {
-  E94: 'Erro na chamada: NIF diferente.',
-  E95: 'Erro na chamada: NIF emissor diferente.',
-  E96: 'Erro na chamada: solicitação ainda em processamento, ou solicitação mal efectuada (erro de estrutura).',
-  E97: 'Erro na chamada: solicitação prematura.',
-  E98: 'Erro na chamada: demasiadas solicitações repetidas.',
-  E99: 'Outro erro não detalhado.',
+/** `validarDocumento`. */
+const VALIDAR_DOCUMENTO: Record<string, string> = {
+  E44: 'O estado do documento não permite a acção de confirmação pelo adquirente.',
+  E45: 'O estado do documento não permite a acção de rejeição pelo adquirente.',
+  E47: 'Os campos "deductibleVATPercentage" e "nonDeductibleAmount" não podem ser especificados em simultâneo.',
 }
 
 const CATALOGO: Record<Servico, Record<string, string>> = {
@@ -158,7 +163,7 @@ const CATALOGO: Record<Servico, Record<string, string>> = {
   consultarFactura: ASSINATURAS,
   solicitarSerie: SOLICITAR_SERIE,
   listarSeries: ASSINATURAS,
-  confirmarRejeitarDocumento: CONFIRMAR_REJEITAR,
+  validarDocumento: VALIDAR_DOCUMENTO,
 }
 
 /**
@@ -167,10 +172,9 @@ const CATALOGO: Record<Servico, Record<string, string>> = {
  * Procura pela ordem: catálogo do serviço → erros de chamada → catálogo de
  * `registarFactura` (o mais completo, serve de fundo comum) → `null`.
  *
- * Devolve `null` e não uma frase inventada quando não conhece o código: a AGT
- * diz explicitamente que "a lista de validações não é exaustiva, podendo ser
- * adicionadas outras validações a posteriori" (nota da secção 1.1.4). Um código
- * novo é esperado, não é um defeito — e a descrição que a própria AGT mandar na
+ * Devolve `null` e não uma frase inventada quando não conhece o código: a lista
+ * de validações não é exaustiva e podem ser acrescentadas outras. Um código novo
+ * é esperado, não é um defeito — e a descrição que a própria AGT mandar na
  * resposta vale mais do que qualquer coisa que esteja aqui.
  */
 export function descreverErro(servico: Servico, codigo: string): string | null {
@@ -180,7 +184,9 @@ export function descreverErro(servico: Servico, codigo: string): string | null {
 
 /**
  * O mesmo, para os erros de chamada, onde o código HTTP desfaz a ambiguidade do
- * E96.
+ * E96 — que com 422 quer dizer "ainda em processamento" e com 400 quer dizer
+ * "erro de estrutura". São situações opostas: uma pede que se volte mais tarde,
+ * a outra diz que repetir não resolve.
  */
 export function descreverErroDeChamada(codigo: string, httpStatus: number): string | null {
   const chave = codigo.trim().toUpperCase()

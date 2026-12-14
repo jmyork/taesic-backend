@@ -18,43 +18,37 @@ export function eData(valor: unknown): valor is string {
 }
 
 /**
- * ISO 8601 com fuso: `2025-05-27T14:30:00Z` ou `2025-05-27T14:30:00-03:00`.
- * É o formato de `submissionTimeStamp` (1.1.2).
+ * ISO 8601, com ou sem fuso.
+ *
+ * A documentação v2 diz "ISO 8601 format" e os próprios exemplos oficiais usam
+ * as três formas: `2025-11-04T14:30:00Z`, `2025-10-28T18:51:10.178Z` (com
+ * milissegundos) e `2025-09-15T10:30:00` (sem fuso nenhum, na resposta de
+ * `listarFacturas`).
+ *
+ * Um único predicado tolerante para os dois campos de timestamp
+ * (`submissionTimeStamp` e `systemEntryDate`). Ter dois predicados, um estrito e
+ * outro não, era inventar uma distinção que a documentação não faz — e recusar
+ * uma forma que a própria AGT usa nos exemplos.
  */
-export function eTimestampComFuso(valor: unknown): valor is string {
+export function eTimestampIso(valor: unknown): valor is string {
   if (typeof valor !== 'string') return false
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(valor)) return false
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?$/.test(valor)) return false
   return !Number.isNaN(Date.parse(valor))
 }
 
 /**
- * ISO 8601 SEM fuso: `2025-05-27T14:30:00`. É o formato de `systemEntryDate`
- * (1.1.2.4), que o documento escreve explicitamente como
- * `YYYY-MM-DDThh:mm:ss` — sem `Z` e sem desvio.
+ * UUID no formato standard — `submissionUUID` e `submissionGUID`.
  *
- * Aceitamos também a forma com fuso: um timestamp com informação a mais nunca é
- * menos preciso, e recusá-lo aqui seria inventar uma regra que o documento não
- * escreve.
+ * ⚠️ O padrão exige um dígito de versão entre 1 e 8 e um variant entre 8 e b, e
+ * **os exemplos da documentação não o respeitam** (`a1b2c3d4-e5f6-7890-g1h2-...`
+ * chega a ter um `g`, que nem é hexadecimal). São exemplos escritos à mão para
+ * ilustrar o formato, não UUIDs a sério; nós geramos v4 com `randomUUID()`.
  */
-export function eTimestampLocal(valor: unknown): valor is string {
-  if (typeof valor !== 'string') return false
-  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?$/.test(valor)
-}
-
-/** UUID no formato standard (1.1.2, campo `submissionGUID`). */
 export function eUuid(valor: unknown): valor is string {
   return (
     typeof valor === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(valor)
   )
-}
-
-/**
- * `submissionId` no formato `xxxxx-99999999-9999` das secções 1.2.2 a 1.7.2,
- * em que "x é um dígito do alfabeto letra" e "9 é um dígito numérico".
- */
-export function eSubmissionId(valor: unknown): valor is string {
-  return typeof valor === 'string' && /^[A-Za-z]{5}-\d{8}-\d{4}$/.test(valor)
 }
 
 export function eTextoEntre(valor: unknown, min: number, max: number): valor is string {

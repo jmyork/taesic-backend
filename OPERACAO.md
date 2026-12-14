@@ -291,7 +291,76 @@ cd /srv/apps/api-prd/build
 | `sudo -H -u deploy node ace caixa:fechar-diario` | Fecho diário de caixa. |
 | `sudo -H -u deploy node ace estoque:check-alertas` | Verifica os alertas de estoque. |
 | `sudo -H -u deploy node ace empresa:clean:expired` | Limpa registos de empresas expirados. |
+| `sudo -H -u deploy node ace minfin:sincronizar` | Facturação electrónica: comunica à AGT o que falta e pergunta o veredicto do que já foi submetido. Ver abaixo. |
 | `sudo -H -u deploy node ace list` | Lista tudo o que existe. |
+
+### Facturação electrónica (AGT): o comando que tem de correr sozinho
+
+`minfin:sincronizar` é o único dos comandos acima que **não pode ficar por
+agendar**. Os outros, não correndo, deixam trabalho por fazer; este, não correndo,
+deixa facturas entregues ao cliente e nunca comunicadas — e do lado de dentro
+correu tudo bem, portanto ninguém dá por isso.
+
+Faz as duas metades do ciclo:
+
+1. **envia** o que a emissão não conseguiu comunicar (AGT em baixo, rede cortada,
+   processo reiniciado a meio);
+2. **pergunta** o veredicto das submissões que já lá estão — a AGT não avisa
+   ninguém, não há callback.
+
+De cinco em cinco minutos é o ponto de partida. Correr mais vezes não faz mais
+chamadas à AGT: quem decide o ritmo real é a coluna `proxima_consulta_em` de cada
+submissão, e a varredura só toca nas vencidas.
+
+```bash
+# Ver o que faria, sem chamar a AGT — é assim que se confirma antes de agendar
+sudo -H -u deploy node ace minfin:sincronizar --simular
+```
+
+Como temporizador systemd (preferível a cron: fica no journal e o estado
+consulta-se), em `/etc/systemd/system/`:
+
+```ini
+# minfin-sincronizar.service
+[Unit]
+Description=Facturacao electronica AGT — comunicar e sincronizar
+After=network-online.target mariadb.service
+
+[Service]
+Type=oneshot
+User=deploy
+WorkingDirectory=/var/www/api-prd
+ExecStart=/usr/bin/node ace minfin:sincronizar
+```
+
+```ini
+# minfin-sincronizar.timer
+[Unit]
+Description=Corre a sincronizacao com a AGT de 5 em 5 minutos
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+# Sem isto, um servidor que esteve desligado nao recupera as passagens perdidas.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now minfin-sincronizar.timer
+systemctl list-timers minfin-sincronizar.timer     # quando corre a seguir
+journalctl -u minfin-sincronizar.service -n 50     # o que fez da última vez
+```
+
+⚠️ **Antes de agendar, confirmar os dois interruptores no `.env`**:
+`MINFIN_COMUNICAR_FACTURAS=true` e `MINFIN_COMUNICAR_DESDE=AAAA-MM-DD`. Com o
+primeiro a `false` o comando corre e não envia nada (di-lo, e sai a zero); sem o
+segundo, só faz a segunda metade. A razão de a data não ter omissão está em
+`minfin-integration/README.md` — sem ela, a primeira passagem comunicaria o
+arquivo inteiro.
 
 ### Serviços
 

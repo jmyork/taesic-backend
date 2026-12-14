@@ -11,6 +11,7 @@ import {
   TIPOS_QUE_EXIGEM_CONTRAPARTE,
   TIPOS_QUE_PROIBEM_VENCIMENTO,
 } from '../helpers/tipos_de_documento.js'
+import { pertenceAEmpresa } from './pertence_a_empresa.js'
 
 /**
  * O simétrico de `requiredWhen`, que o VineJS não traz.
@@ -302,5 +303,22 @@ export const ConfirmarRecebimentoValidator = vine.compile(
       .optional(),
 
     observacoes: vine.string().trim().maxLength(500).optional(),
+
+    /**
+     * Como o cliente pagou — obrigatório. É o que faz o dinheiro aparecer no que a caixa diz
+     * ter entrado por TPA e em mão, no relatório por método e no dashboard. Sem isto o recibo
+     * saía e o dinheiro ficava invisível.
+     *
+     * Do tenant: um método de outra empresa é recusado aqui, com a mensagem do campo, em vez
+     * de chegar ao repositório. `pertenceAEmpresa` falha fechada sem `company_alias`.
+     */
+    metodo_pagamento_id: vine
+      .string()
+      .trim()
+      .uuid()
+      .exists(pertenceAEmpresa({ tabela: 'metodopagamento' })),
+
+    /** Comprovativo do pagamento (nº da transferência, talão do TPA…). Opcional. */
+    referencia: vine.string().trim().maxLength(255).optional(),
   })
 )

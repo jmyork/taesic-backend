@@ -53,14 +53,26 @@ export default class extends BaseSchema {
           /** "minlength": 8, "maxlength": 60 (1.1.2.4). */
           table.string('document_no', 60).notNullable()
 
-          /** FT, FR, NC, RC, ... — 2 caracteres. */
+          /** FT, FR, NC, GF, ... — 2 caracteres. */
           table.string('document_type', 2).notNullable()
 
-          /** O estado DECLARADO por nós: N, S, A ou R. */
+          /**
+           * O estado DECLARADO por nós.
+           *
+           * Na v2 são dois valores: `N` (normal) e `C` (correcção de um
+           * documento que a AGT rejeitou). Os `S`/`A`/`R` da v1.5 não existem —
+           * a anulação passou a ser o serviço `anularFactura`.
+           */
           table.string('document_status', 1).notNullable()
 
-          /** Preenchido quando `document_status` é 'A': I ou N. */
-          table.string('document_cancel_reason', 1).nullable()
+          /**
+           * O documento que a AGT rejeitou e que este vem substituir.
+           *
+           * Faz par com `document_status = 'C'`. Substitui o
+           * `document_cancel_reason` da v1.5, que era um conceito diferente (o
+           * motivo legal da anulação) e deixou de existir na v2.
+           */
+          table.string('rejected_document_no', 60).nullable()
 
           table.date('document_date').notNullable()
 

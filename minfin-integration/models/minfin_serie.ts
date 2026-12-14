@@ -3,7 +3,7 @@ import { BaseModel, beforeCreate, belongsTo, column } from '@adonisjs/lucid/orm'
 import type { BelongsTo } from '@adonisjs/lucid/types/relations'
 import { randomUUID } from 'node:crypto'
 import Empresa from '#models/empresa'
-import type { EstadoSerie, MetodoFacturacao } from '../dominio/estados.js'
+import type { EstadoSerie, MetodoFacturacao, RegimeDeSerie } from '../dominio/estados.js'
 import type { TipoDocumento } from '../dominio/tipos_documento.js'
 
 /** Uma série de numeração registada (ou por registar) na AGT. */
@@ -33,8 +33,9 @@ export default class MinfinSerie extends BaseModel {
   @belongsTo(() => Empresa, { foreignKey: 'empresa_id' })
   declare empresa: BelongsTo<typeof Empresa>
 
+  /** Atribuído pela AGT. Nulo enquanto o pedido não for aceite. */
   @column()
-  declare series_code: string
+  declare series_code: string | null
 
   @column()
   declare series_year: number
@@ -42,8 +43,23 @@ export default class MinfinSerie extends BaseModel {
   @column()
   declare document_type: TipoDocumento
 
+  /** `establishmentNumber` — obrigatório na v2. */
   @column()
-  declare first_document_number: number
+  declare establishment_number: string
+
+  /** `N` (normal) ou `C` (contingência). */
+  @column()
+  declare contingency_indicator: RegimeDeSerie
+
+  /** O intervalo autorizado pela AGT, vindo de `seriesFEResult`. */
+  @column()
+  declare first_document_no: string | null
+
+  @column()
+  declare last_document_no: string | null
+
+  @column()
+  declare authorized_quantity: string | null
 
   @column()
   declare series_status: EstadoSerie | null
@@ -53,6 +69,9 @@ export default class MinfinSerie extends BaseModel {
 
   @column.dateTime()
   declare registada_em: DateTime | null
+
+  @column()
+  declare first_document_created: string | null
 
   @column()
   declare last_document_created: string | null

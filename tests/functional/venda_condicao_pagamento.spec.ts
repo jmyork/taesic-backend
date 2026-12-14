@@ -23,6 +23,8 @@ import {
   createCaixa,
   createVenda,
   createVendaItem,
+  createUser,
+  dadosDeRecebimento,
   pagarVenda,
 } from '../helpers/fixtures.js'
 
@@ -437,15 +439,17 @@ test.group('a factura de adiantamento espera a entrega, não o recibo', (group) 
   }
 
   test('não aceita recibo — o dinheiro já entrou', async ({ assert }) => {
-    const { empresa, adiantamento } = await adiantamentoFechado()
+    const { empresa, user, adiantamento } = await adiantamentoFechado()
     assert.equal(adiantamento.tipo, 'Factura de Adiantamento')
     assert.isNull(adiantamento.data_vencimento, 'um adiantamento nasce sem prazo')
+    const dados = await dadosDeRecebimento(empresa, user)
 
     await assert.rejects(
       () =>
         new FacturaRepository().confirmarRecebimento({
           id: adiantamento.id,
           company_alias: empresa.company_alias,
+          ...dados,
         }),
       DocumentoSemDividaException
     )
@@ -496,12 +500,14 @@ test.group('a factura de adiantamento espera a entrega, não o recibo', (group) 
 
     const facturaRecibo = await documentoDa(venda.id)
     assert.equal(facturaRecibo.tipo, 'Factura-Recibo')
+    const dados = await dadosDeRecebimento(empresa, user)
 
     await assert.rejects(
       () =>
         new FacturaRepository().confirmarRecebimento({
           id: facturaRecibo.id,
           company_alias: empresa.company_alias,
+          ...dados,
         }),
       DocumentoSemDividaException
     )
@@ -545,6 +551,7 @@ test.group('documentos de uma operação', (group) => {
     const recibo = await repo.confirmarRecebimento({
       id: factura.id,
       company_alias: empresa.company_alias,
+      ...(await dadosDeRecebimento(empresa, user)),
     })
 
     const pelaFactura = await repo.documentosDaOperacao({
@@ -624,7 +631,11 @@ test.group('documentos de uma operação', (group) => {
 
     const factura = await documentoDa(venda.id)
     const repo = new FacturaRepository()
-    await repo.confirmarRecebimento({ id: factura.id, company_alias: empresa.company_alias })
+    await repo.confirmarRecebimento({
+      id: factura.id,
+      company_alias: empresa.company_alias,
+      ...(await dadosDeRecebimento(empresa, user)),
+    })
 
     const conjunto = await repo.documentosDaOperacao({
       id: factura.id,
@@ -668,7 +679,7 @@ test.group('quem emitiu o documento', (group) => {
   })
 
   test('o recibo fica assinado por quem confirmou o recebimento', async ({ assert }) => {
-    const { empresa, user, venda } = await vendaComItem({ comCliente: true })
+    const { empresa, user, pos, venda } = await vendaComItem({ comCliente: true })
 
     await new VendasRepository().close({
       id: venda.id,
@@ -683,14 +694,16 @@ test.group('quem emitiu o documento', (group) => {
      * Um utilizador DIFERENTE de propósito: quem vende e quem recebe raramente são
      * a mesma pessoa, e é essa a distinção que a coluna existe para guardar. Com o
      * mesmo utilizador nos dois, o teste passaria mesmo que o recibo herdasse o
-     * vendedor da factura.
+     * vendedor da factura. É da MESMA empresa (o dinheiro entra na caixa que ele tem
+     * aberta, e essa procura-se dentro da empresa do documento) e tem a sua própria caixa.
      */
-    const { user: tesoureiro } = await createTenant()
+    const tesoureiro = await createUser(empresa, ['Vendedor'])
+    await createCaixa(tesoureiro, pos)
 
     const recibo = await new FacturaRepository().confirmarRecebimento({
       id: factura.id,
       company_alias: empresa.company_alias,
-      emitido_por_user_id: tesoureiro.id,
+      ...(await dadosDeRecebimento(empresa, tesoureiro)),
     })
 
     assert.equal(recibo.emitido_por_user_id, tesoureiro.id)

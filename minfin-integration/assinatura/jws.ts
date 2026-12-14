@@ -1,46 +1,53 @@
 /**
- * As três assinaturas do Blueprint.
+ * As três assinaturas da API v2.
  *
- * ── O que o documento diz, e o que não diz ────────────────────────────────────
+ * ── O que a v2 esclarece, e que o PDF v1.5 não dizia ──────────────────────────
  *
- * Diz QUE campos entram em cada assinatura e COM QUE chave. Não diz o formato do
- * payload assinado (objecto JSON? concatenação? por que ordem?), nem o algoritmo,
- * nem se o resultado é um JWS compacto ou a assinatura crua. E declara os três
- * campos com `"minlength": 256` E `"maxlength": 256` — exactamente 256
- * caracteres.
+ * A página "Estrutura das Assinaturas Digitais" do Portal do Parceiro responde
+ * às perguntas que ficaram em aberto na primeira leitura:
  *
- * Esse último número não fecha com nada. Uma assinatura RS256 com chave de 2048
- * bits são 256 BYTES, que em base64url dão 342 caracteres — e um JWS compacto
- * ainda leva o cabeçalho e o payload à frente. 256 caracteres é o comprimento da
- * assinatura crua em hexadecimal truncada, ou o número de bytes confundido com o
- * número de caracteres. Não dá para adivinhar qual.
+ *   - **algoritmo**: RS256 (RSA + SHA-256), chave RSA de 2048 bits no mínimo,
+ *     4096 recomendado;
+ *   - **formato**: JWS Compact Serialization — `header.payload.signature`, cada
+ *     parte em base64url sem padding;
+ *   - **cabeçalho**: `{"alg":"RS256","typ":"JWT"}`;
+ *   - **payload**: um OBJECTO JSON canónico (sem espaços, sem quebras de linha,
+ *     aspas duplas, números não formatados), assinado inteiro — "não os campos
+ *     concatenados".
  *
- * ── O que este ficheiro faz com isso ──────────────────────────────────────────
+ * É exactamente o que `JwsCompactoRs256` produz. `JSON.stringify` sobre um
+ * objecto literal dá JSON canónico e preserva a ordem de inserção das chaves,
+ * que é o que os construtores de payload abaixo controlam.
  *
- * Não adivinha. A assinatura é uma ESTRATÉGIA substituível: `JwsCompactoRs256` é
- * a leitura mais provável ("jws" está no nome dos três campos) e é a omissão;
- * quando a AGT esclarecer, escreve-se outra classe e troca-se uma linha, sem
- * tocar no cliente nem nos validadores.
+ * ── O que continua por esclarecer: os 256 caracteres ──────────────────────────
  *
- * O comprimento é VERIFICADO e reportado, nunca corrigido em silêncio: truncar
- * uma assinatura para caber em 256 caracteres produz um campo com o tamanho
- * certo e criptograficamente inútil, que a AGT rejeita com E08 sem dizer porquê.
- * Ver `DIVERGENCIAS.md` #C-03.
+ * A v2 herdou a contradição do PDF, e agora de forma inconsistente: declara
+ * `jwsDocumentSignature` com `minlength: 256, maxlength: 256` na tabela de
+ * `registarFactura`, e `jwsSoftwareSignature` com o mesmo par na de
+ * `solicitarSerie` — mas descreve os dois como "Variable Base64URL" nas tabelas
+ * dos restantes serviços.
+ *
+ * Nenhuma assinatura RS256 cabe em 256 caracteres: com uma chave de 2048 bits, a
+ * assinatura crua já são 342 caracteres em base64url, e um JWS compacto leva
+ * ainda o cabeçalho e o payload à frente. Verificamos o comprimento e AVISAMOS;
+ * nunca truncamos. Truncar produz um campo com o tamanho certo e
+ * criptograficamente inútil, que a AGT recusa com E08 sem dizer porquê. Ver
+ * `DIVERGENCIAS.md` #V2-13.
  */
 
 import { createHash, createSign } from 'node:crypto'
 import type {
   Documento,
-  PedidoConfirmarRejeitar,
   PedidoConsultarFactura,
   PedidoListarFacturas,
   PedidoListarSeries,
   PedidoObterEstado,
   PedidoSolicitarSerie,
-  SoftwareInfoDetalhes,
+  PedidoValidarDocumento,
+  SoftwareInfoDetalhe,
 } from '../contratos/contratos.js'
 
-/** Comprimento que o documento declara para os três campos de assinatura. */
+/** Comprimento que algumas tabelas declaram para os campos de assinatura. */
 export const COMPRIMENTO_DECLARADO = 256
 
 export interface EstrategiaDeAssinatura {
@@ -57,13 +64,13 @@ function base64url(dados: Buffer | string): string {
 }
 
 /**
- * JWS compacto RS256: `base64url(header).base64url(payload).base64url(assinatura)`.
+ * JWS compacto RS256, tal como a documentação o descreve.
  *
  * A ordem das chaves do payload é a ordem por que foram inseridas no objecto —
- * `JSON.stringify` preserva-a para chaves não numéricas. Os construtores de
- * payload abaixo inserem-nas pela ordem EXACTA em que o documento as lista, e
- * isso não é cosmético: quem verifica do outro lado reconstrói a mesma cadeia, e
- * uma ordem diferente dá uma assinatura diferente sobre os mesmos dados.
+ * `JSON.stringify` preserva-a para chaves não numéricas. Os construtores abaixo
+ * inserem-nas pela ordem EXACTA da documentação, e isso não é cosmético: quem
+ * verifica do outro lado reconstrói a mesma cadeia, e uma ordem diferente dá uma
+ * assinatura diferente sobre os mesmos dados.
  */
 export class JwsCompactoRs256 implements EstrategiaDeAssinatura {
   readonly nome = 'JWS compacto RS256'
@@ -89,10 +96,10 @@ export class JwsCompactoRs256 implements EstrategiaDeAssinatura {
  * Estratégia determinística SEM criptografia assimétrica, para o simulador e
  * para os testes.
  *
- * Produz exactamente 256 caracteres — o comprimento que o documento declara —
- * porque assim os testes de comprimento exercitam o caminho "cabe" além do
- * caminho "não cabe". Não protege nada e não deve sair de um ambiente de teste;
- * `assinar()` recusa-se a correr com `NODE_ENV=production`.
+ * Produz exactamente 256 caracteres — o comprimento que algumas tabelas
+ * declaram — para que os testes de comprimento exercitem o caminho "cabe" além
+ * do caminho "não cabe". Não protege nada e não deve sair de um ambiente de
+ * teste; `assinar()` recusa-se a correr com `NODE_ENV=production`.
  */
 export class AssinaturaSimulada implements EstrategiaDeAssinatura {
   readonly nome = 'simulada (SHA-256 expandido, sem valor criptográfico)'
@@ -102,9 +109,8 @@ export class AssinaturaSimulada implements EstrategiaDeAssinatura {
       throw new Error('AssinaturaSimulada não pode ser usada em produção.')
     }
 
-    const canonico = JSON.stringify(payload)
     let acumulado = ''
-    let semente = canonico
+    let semente = JSON.stringify(payload)
 
     // Quatro digests de 64 hex = 256 caracteres exactos.
     while (acumulado.length < COMPRIMENTO_DECLARADO) {
@@ -123,51 +129,63 @@ export interface DiagnosticoDeComprimento {
 }
 
 /**
- * Verifica o comprimento contra o que o documento declara — e devolve um aviso,
- * não uma excepção. Uma assinatura demasiado longa é um problema de
+ * Verifica o comprimento contra o que a documentação declara — e devolve um
+ * aviso, não uma excepção. Uma assinatura demasiado longa é um problema de
  * interoperabilidade por resolver com a AGT, não um erro de programação nosso, e
  * bloquear a emissão de facturas por causa dele seria pior do que enviá-la.
  */
 export function verificarComprimento(assinatura: string): DiagnosticoDeComprimento {
   const comprimento = assinatura.length
-  const cabe = comprimento === COMPRIMENTO_DECLARADO
 
-  if (cabe) return { comprimento, cabeNoDeclarado: true, aviso: null }
+  if (comprimento === COMPRIMENTO_DECLARADO) {
+    return { comprimento, cabeNoDeclarado: true, aviso: null }
+  }
 
   return {
     comprimento,
     cabeNoDeclarado: false,
     aviso:
-      `Assinatura com ${comprimento} caracteres; o Blueprint declara "minlength" e "maxlength" ambos ${COMPRIMENTO_DECLARADO}. ` +
-      'Nenhuma assinatura RS256 cabe em 256 caracteres — é uma contradição do documento (DIVERGENCIAS.md #C-03), ' +
-      'a confirmar com a AGT. A assinatura NÃO foi truncada.',
+      `Assinatura com ${comprimento} caracteres; algumas tabelas da documentação declaram "minlength" e "maxlength" ambos ${COMPRIMENTO_DECLARADO}, ` +
+      'e outras descrevem o mesmo campo como "Variable Base64URL". Nenhuma assinatura RS256 cabe em 256 caracteres ' +
+      '(DIVERGENCIAS.md #V2-13), a confirmar com a AGT. A assinatura NÃO foi truncada.',
   }
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
- * Construtores de payload — a ordem das chaves é a do documento
+ * Construtores de payload — a ordem das chaves é a da documentação
  * ──────────────────────────────────────────────────────────────────────────── */
 
 /**
- * `jwsSoftwareSignature` (1.1.2.1): "todos os campos do objecto softwareInfo",
- * com a chave privada do PRODUTOR.
+ * `jwsSoftwareSignature`, com a chave privada do PRODUTOR.
  *
- * "Todos os campos de softwareInfo" inclui-se a si próprio, o que é impossível —
- * lê-se como os campos dos DETALHES, o único conteúdo de `softwareInfo` além da
- * assinatura.
+ * Três campos, e só três: `productId`, `productVersion`,
+ * `softwareValidationNumber`. Os exemplos de código da própria AGE (Node,
+ * Python, Java, C#, Go) assinam exactamente este objecto.
+ *
+ * ⚠️ `signatureVersion` **não entra**, apesar de fazer parte do
+ * `softwareInfoDetail` enviado. Acrescentá-lo mudaria a assinatura e ela deixava
+ * de verificar do outro lado.
  */
-export function payloadSoftware(detalhes: SoftwareInfoDetalhes): Record<string, unknown> {
-  return { ...detalhes }
+export function payloadSoftware(detalhes: SoftwareInfoDetalhe): Record<string, unknown> {
+  return {
+    productId: detalhes.productId,
+    productVersion: detalhes.productVersion,
+    softwareValidationNumber: detalhes.softwareValidationNumber,
+  }
 }
 
 /**
- * `jwsDocumentSignature` (1.1.2.4), com a chave privada do EMISSOR. Os oito
- * campos, pela ordem listada:
+ * `jwsDocumentSignature`, com a chave privada do EMISSOR.
+ *
+ * Os oito campos, pela ordem que a página das assinaturas lista:
  * documentNo, taxRegistrationNumber, documentType, documentDate, customerTaxID,
  * customerCountry, companyName, documentTotals.
  *
  * `taxRegistrationNumber` não é campo do documento — é o NIF do emissor, que
  * está no envelope. Por isso entra como argumento.
+ *
+ * `documentTotals` entra como OBJECTO (`taxPayable`, `netTotal`, `grossTotal`),
+ * não achatado: a documentação descreve-o assim.
  */
 export function payloadDocumento(
   documento: Omit<Documento, 'jwsDocumentSignature'>,
@@ -181,73 +199,117 @@ export function payloadDocumento(
     customerTaxID: documento.customerTaxID,
     customerCountry: documento.customerCountry,
     companyName: documento.companyName,
-    documentTotals: documento.documentTotals,
+    documentTotals: {
+      taxPayable: documento.documentTotals.taxPayable,
+      netTotal: documento.documentTotals.netTotal,
+      grossTotal: documento.documentTotals.grossTotal,
+    },
   }
 }
 
-/** `jwsSignature` de `obterEstado` (1.2.2): taxRegistrationNumber, requestID. */
+/**
+ * De onde vem a definição de cada payload de chamada.
+ *
+ * `documentado` — a tabela do serviço diz que campos assinar.
+ * `inferido`    — não diz, e a escolha aqui segue o padrão dos que dizem
+ *                 ("NIF + os parâmetros que distinguem o pedido").
+ *
+ * Está explícito no código porque a diferença decide quem tem culpa quando vier
+ * um E40: num payload documentado o erro é nosso, num inferido é uma pergunta
+ * para a AGT.
+ */
+export type OrigemDoPayload = 'documentado' | 'inferido'
+
+/** `jwsSignature` de `obterEstado`: taxRegistrationNumber, requestID. */
 export function payloadObterEstado(
   p: Pick<PedidoObterEstado, 'taxRegistrationNumber' | 'requestID'>
 ) {
   return { taxRegistrationNumber: p.taxRegistrationNumber, requestID: p.requestID }
 }
+payloadObterEstado.origem = 'documentado' as OrigemDoPayload
 
-/** `jwsSignature` de `listarFacturas` (1.3.2): NIF, queryStartDate, queryEndDate. */
+/**
+ * `jwsSignature` de `listarFacturas`.
+ *
+ * A tabela diz que assina "taxRegistrationNumber, queryStartDate, queryEndDate,
+ * **requestedPage**" — e o campo do pedido chama-se `page`, não `requestedPage`.
+ * Usamos o nome que a tabela da ASSINATURA manda, com o valor do campo `page`:
+ * é a assinatura que tem de ser reconstruível do outro lado, e é essa tabela que
+ * descreve como. Ver `DIVERGENCIAS.md` #V2-14.
+ */
 export function payloadListarFacturas(
-  p: Pick<PedidoListarFacturas, 'taxRegistrationNumber' | 'queryStartDate' | 'queryEndDate'>
+  p: Pick<PedidoListarFacturas, 'taxRegistrationNumber' | 'queryStartDate' | 'queryEndDate'> & {
+    page?: number | null
+  }
 ) {
   return {
     taxRegistrationNumber: p.taxRegistrationNumber,
     queryStartDate: p.queryStartDate,
     queryEndDate: p.queryEndDate,
+    requestedPage: p.page ?? 0,
   }
 }
+payloadListarFacturas.origem = 'documentado' as OrigemDoPayload
 
-/** `jwsSignature` de `consultarFactura` (1.4.2): NIF, documentNo. */
+/** `jwsSignature` de `consultarFactura`: taxRegistrationNumber, documentNo. */
 export function payloadConsultarFactura(
   p: Pick<PedidoConsultarFactura, 'taxRegistrationNumber' | 'documentNo'>
 ) {
   return { taxRegistrationNumber: p.taxRegistrationNumber, documentNo: p.documentNo }
 }
+payloadConsultarFactura.origem = 'documentado' as OrigemDoPayload
+
+/** `jwsSignature` de `validarDocumento`: taxRegistrationNumber, documentNo. */
+export function payloadValidarDocumento(
+  p: Pick<PedidoValidarDocumento, 'taxRegistrationNumber' | 'documentNo'>
+) {
+  return { taxRegistrationNumber: p.taxRegistrationNumber, documentNo: p.documentNo }
+}
+payloadValidarDocumento.origem = 'documentado' as OrigemDoPayload
 
 /**
- * `jwsSignature` de `solicitarSerie` (1.5.2): NIF, seriesCode, seriesYear,
- * documentType, firstDocumentNumber.
+ * `jwsSignature` de `solicitarSerie`. **Inferido.**
+ *
+ * A página do serviço declara o campo obrigatório e diz apenas que é a
+ * "assinatura da solicitação com a chave privada do emissor via RS256" — não
+ * lista os campos. O que a v1.5 mandava assinar (`seriesCode`,
+ * `firstDocumentNumber`) já nem existe no pedido da v2.
+ *
+ * A escolha segue o padrão dos serviços que documentam: o NIF mais os
+ * parâmetros que distinguem o pedido.
  */
 export function payloadSolicitarSerie(
   p: Pick<
     PedidoSolicitarSerie,
-    'taxRegistrationNumber' | 'seriesCode' | 'seriesYear' | 'documentType' | 'firstDocumentNumber'
+    | 'taxRegistrationNumber'
+    | 'seriesYear'
+    | 'documentType'
+    | 'establishmentNumber'
+    | 'seriesContingencyIndicator'
   >
 ) {
   return {
     taxRegistrationNumber: p.taxRegistrationNumber,
-    seriesCode: p.seriesCode,
     seriesYear: p.seriesYear,
     documentType: p.documentType,
-    firstDocumentNumber: p.firstDocumentNumber,
+    establishmentNumber: p.establishmentNumber,
+    seriesContingencyIndicator: p.seriesContingencyIndicator,
   }
 }
+payloadSolicitarSerie.origem = 'inferido' as OrigemDoPayload
 
 /**
- * `jwsSignature` de `listarSeries` (1.6.2).
+ * `jwsSignature` de `listarSeries`. **Inferido.**
  *
- * ⚠️ O documento manda assinar "taxRegistrationNumber" e "documentNo" — e
- * `listarSeries` NÃO TEM campo `documentNo`. É texto copiado de
- * `consultarFactura`, onde a mesma frase faz sentido. Ver `DIVERGENCIAS.md`
- * #C-14.
- *
- * Assinamos o NIF sozinho: é o único dos dois campos que existe neste pedido, e
- * inventar um `documentNo` vazio ou nulo só para preencher a fórmula produziria
- * uma assinatura sobre um valor que ninguém do outro lado sabe reconstruir.
+ * Mesma situação: campo obrigatório, campos assinados não documentados. Assina-se
+ * o NIF e o estabelecimento — os dois únicos parâmetros obrigatórios do pedido.
  */
-export function payloadListarSeries(p: Pick<PedidoListarSeries, 'taxRegistrationNumber'>) {
-  return { taxRegistrationNumber: p.taxRegistrationNumber }
-}
-
-/** `jwsSignature` de `confirmarRejeitarDocumento` (1.7.2): NIF, documentNo. */
-export function payloadConfirmarRejeitar(
-  p: Pick<PedidoConfirmarRejeitar, 'taxRegistrationNumber' | 'documentNo'>
+export function payloadListarSeries(
+  p: Pick<PedidoListarSeries, 'taxRegistrationNumber' | 'establishmentNumber'>
 ) {
-  return { taxRegistrationNumber: p.taxRegistrationNumber, documentNo: p.documentNo }
+  return {
+    taxRegistrationNumber: p.taxRegistrationNumber,
+    establishmentNumber: p.establishmentNumber,
+  }
 }
+payloadListarSeries.origem = 'inferido' as OrigemDoPayload

@@ -3,6 +3,8 @@ import db from '@adonisjs/lucid/services/db'
 import Empresa from '#models/empresa'
 import { RelatoriosFilterDTO } from '#dtos/relatorios_dto'
 import { TIPOS_QUE_LIQUIDAM } from '../helpers/regras_de_emissao.js'
+import { JOIN_CAIXA_DO_PAGAMENTO, soDinheiroRecebido } from '../helpers/dinheiro_recebido.js'
+import { SQL_TEM_RECIBO } from './factura_repository.js'
 
 /** Só vendas fechadas contam como receita real — mesma convenção de metricas_repository.ts. */
 const STATUS_FATURADA = 'fechada'
@@ -32,6 +34,9 @@ const SQL_RECEITA_RECONHECIDA = `(
   vendas.condicao_pagamento <> 'adiantamento' OR vendas.entregue_em IS NOT NULL
 )`
 const LIMIT_TOP_OMISSAO = 10
+
+/** Duas casas decimais, sem o ruído da vírgula flutuante (0.1 + 0.2). */
+const arredondar = (valor: number) => Math.round((valor + Number.EPSILON) * 100) / 100
 
 type Periodo = { inicio: Date; fim: Date }
 
@@ -197,13 +202,16 @@ export default class RelatoriosRepository {
       .countDistinct('vendas.cliente_presencial_id as quantidade')
       .first()
 
-    const valorRecebidoRow = await db
-      .from('vendapagamento')
-      .join('vendas', 'vendas.id', 'vendapagamento.venda_id')
-      .join('caixa', 'caixa.id', 'vendas.caixa_id')
-      .join('pos', 'pos.id', 'caixa.pos_id')
-      .join('empresa', 'empresa.id', 'pos.empresa_id')
-      .where('empresa.company_alias', filtro.company_alias)
+    const valorRecebidoRow = await soDinheiroRecebido(
+      db
+        .from('vendapagamento')
+        .join('vendas', 'vendas.id', 'vendapagamento.venda_id')
+        // A caixa ONDE O DINHEIRO ENTROU — ver `SQL_CAIXA_DO_PAGAMENTO`.
+        .joinRaw(JOIN_CAIXA_DO_PAGAMENTO)
+        .join('pos', 'pos.id', 'caixa.pos_id')
+        .join('empresa', 'empresa.id', 'pos.empresa_id')
+        .where('empresa.company_alias', filtro.company_alias)
+    )
       .whereBetween('vendapagamento.created_at', [mes.inicio, mes.fim])
       .sum('vendapagamento.valor as total')
       .first()
@@ -511,7 +519,22 @@ export default class RelatoriosRepository {
         'pos.nome as pos_nome',
         'cliente.nome as cliente_nome',
         'cliente.nif as cliente_nif',
-        'user.username as vendedor_nome'
+        'user.username as vendedor_nome',
+        /*
+         * Fechar uma venda não é receber o dinheiro: a venda a prazo fecha, é receita, e
+         * deixa uma factura por liquidar. `vencimento_em_divida` é a data limite dessa
+         * dívida (`NULL` = a venda não deve nada). É a regra do mapa de cobranças — com
+         * data de vencimento e sem recibo por cima — e por isso reutiliza o MESMO SQL
+         * (`SQL_TEM_RECIBO`): escrito à parte, divergia e o relatório cobrava o já pago.
+         */
+        db.raw(`(
+          SELECT MIN(factura.data_vencimento) FROM factura
+           WHERE factura.venda_id = vendas.id
+             AND factura.data_vencimento IS NOT NULL
+             AND factura.status <> 'anulada'
+             AND factura.deleted_at IS NULL
+             AND NOT (${SQL_TEM_RECIBO})
+        ) AS vencimento_em_divida`)
       )
       .groupBy('vendas.id')
       .orderBy('vendas.created_at', 'desc')
@@ -545,30 +568,113 @@ export default class RelatoriosRepository {
       .paginate(filtro.page ?? 1, filtro.limit ?? 20)
   }
 
-  /** Relatório por Método de Pagamento — valor recebido e nº de pagamentos por método, num período. */
+  /**
+   * Relatório por Método de Pagamento — valor recebido e nº de pagamentos por método, num
+   * período, e **quanto cada vendedor recebeu em cada método** (`por_vendedor`).
+   *
+   * O vendedor é o dono da caixa em que a venda se fez (`caixa.user_id`), a mesma definição
+   * de `topVendedores`. É o que responde a "quanto fez cada vendedor em espécie / por
+   * transferência / ...": cada método é uma linha, e dentro dela os vendedores. Os métodos
+   * vêm de `metodopagamento` (por empresa), nunca de uma lista fixa — "Numerário" numa
+   * empresa pode chamar-se "Dinheiro" noutra.
+   *
+   * Só conta dinheiro que **de facto entrou**:
+   *  - pagamentos apagados (`deleted_at`) ficam de fora — o vendedor pode desfazer um
+   *    pagamento enquanto a venda está aberta, e `close()` já os ignora;
+   *  - só vendas `fechada` e `reembolsada` (mesma convenção de `caixa.total_vendas`): o
+   *    pagamento de uma venda `cancelada` fica na tabela (`cancel()` só muda o estado da
+   *    venda) mas o dinheiro nunca entrou, e o de uma venda ainda `aberta` não está
+   *    confirmado. Numa `reembolsada` o dinheiro entrou; a devolução é outro movimento.
+   *
+   * Aqui NÃO se aplica `SQL_RECEITA_RECONHECIDA` (que esconde adiantamentos por entregar):
+   * isso é reconhecimento de receita, e este relatório é de dinheiro recebido — um
+   * adiantamento pago em espécie está na gaveta do vendedor no dia em que foi pago.
+   */
   async relatorioMetodoPagamento(filtro: RelatoriosFilterDTO) {
     const periodo = this.resolvePeriodo(filtro)
 
-    let query = db
-      .from('vendapagamento')
-      .join('vendas', 'vendas.id', 'vendapagamento.venda_id')
-      .join('caixa', 'caixa.id', 'vendas.caixa_id')
-      .join('pos', 'pos.id', 'caixa.pos_id')
-      .join('empresa', 'empresa.id', 'pos.empresa_id')
-      .join('metodopagamento', 'metodopagamento.id', 'vendapagamento.metodo_pagamento_id')
-      .where('empresa.company_alias', filtro.company_alias)
-      .whereBetween('vendapagamento.created_at', [periodo.inicio, periodo.fim])
+    let query = soDinheiroRecebido(
+      db
+        .from('vendapagamento')
+        .join('vendas', 'vendas.id', 'vendapagamento.venda_id')
+        // A caixa ONDE O DINHEIRO ENTROU, e portanto o utilizador que o recebeu: o recebimento
+        // de uma venda a prazo conta a quem o recebeu, não a quem fez a venda.
+        .joinRaw(JOIN_CAIXA_DO_PAGAMENTO)
+        .join('pos', 'pos.id', 'caixa.pos_id')
+        .join('empresa', 'empresa.id', 'pos.empresa_id')
+        .join('metodopagamento', 'metodopagamento.id', 'vendapagamento.metodo_pagamento_id')
+        // LEFT: uma caixa sem utilizador não pode fazer desaparecer o dinheiro do total.
+        .leftJoin('user', 'user.id', 'caixa.user_id')
+        .where('empresa.company_alias', filtro.company_alias)
+    ).whereBetween('vendapagamento.created_at', [periodo.inicio, periodo.fim])
 
     if (filtro.pos_id) query = query.where('pos.id', filtro.pos_id)
     if (filtro.caixa_id) query = query.where('caixa.id', filtro.caixa_id)
     if (filtro.user_id) query = query.where('caixa.user_id', filtro.user_id)
 
-    return query
-      .groupBy('metodopagamento.id', 'metodopagamento.nome')
-      .select('metodopagamento.id as metodo_pagamento_id', 'metodopagamento.nome as metodo_pagamento_nome')
+    const linhas = (await query
+      .groupBy('metodopagamento.id', 'metodopagamento.nome', 'user.id', 'user.username')
+      .select(
+        'metodopagamento.id as metodo_pagamento_id',
+        'metodopagamento.nome as metodo_pagamento_nome',
+        'user.id as user_id',
+        'user.username as user_nome'
+      )
       .count('vendapagamento.id as pagamentos_quantidade')
-      .sum('vendapagamento.valor as valor_total')
-      .orderBy('valor_total', 'desc')
+      .sum('vendapagamento.valor as valor_total')) as any[]
+
+    // Uma só query dá as duas visões, e por isso o total de cada método é, por construção,
+    // a soma dos seus vendedores — duas queries separadas podiam divergir.
+    const porMetodo = new Map<
+      string,
+      {
+        metodo_pagamento_id: string
+        metodo_pagamento_nome: string
+        pagamentos_quantidade: number
+        valor_total: number
+        por_vendedor: {
+          user_id: string | null
+          user_nome: string | null
+          pagamentos_quantidade: number
+          valor_total: number
+        }[]
+      }
+    >()
+
+    for (const linha of linhas) {
+      const valor = Number(linha.valor_total ?? 0)
+      const quantidade = Number(linha.pagamentos_quantidade ?? 0)
+
+      let metodo = porMetodo.get(linha.metodo_pagamento_id)
+      if (!metodo) {
+        metodo = {
+          metodo_pagamento_id: linha.metodo_pagamento_id,
+          metodo_pagamento_nome: linha.metodo_pagamento_nome,
+          pagamentos_quantidade: 0,
+          valor_total: 0,
+          por_vendedor: [],
+        }
+        porMetodo.set(linha.metodo_pagamento_id, metodo)
+      }
+
+      metodo.valor_total += valor
+      metodo.pagamentos_quantidade += quantidade
+      metodo.por_vendedor.push({
+        user_id: linha.user_id ?? null,
+        user_nome: linha.user_nome ?? null,
+        pagamentos_quantidade: quantidade,
+        valor_total: arredondar(valor),
+      })
+    }
+
+    return [...porMetodo.values()]
+      .map((metodo) => ({
+        ...metodo,
+        // 0.1 + 0.2 = 0.30000000000000004 — não pode ir assim para um relatório financeiro.
+        valor_total: arredondar(metodo.valor_total),
+        por_vendedor: metodo.por_vendedor.sort((a, b) => b.valor_total - a.valor_total),
+      }))
+      .sort((a, b) => b.valor_total - a.valor_total)
   }
 
   /**
@@ -978,14 +1084,16 @@ export default class RelatoriosRepository {
     const diaSql = "DATE_FORMAT(vendapagamento.created_at, '%Y-%m-%d')"
     const diaDespesaSql = "DATE_FORMAT(despesas.data_despesa, '%Y-%m-%d')"
 
-    let entradasQuery = db
-      .from('vendapagamento')
-      .join('vendas', 'vendas.id', 'vendapagamento.venda_id')
-      .join('caixa', 'caixa.id', 'vendas.caixa_id')
-      .join('pos', 'pos.id', 'caixa.pos_id')
-      .join('empresa', 'empresa.id', 'pos.empresa_id')
-      .where('empresa.company_alias', filtro.company_alias)
-      .whereBetween('vendapagamento.created_at', [periodo.inicio, periodo.fim])
+    // Entrada é dinheiro que entrou: ver `soDinheiroRecebido`.
+    let entradasQuery = soDinheiroRecebido(
+      db
+        .from('vendapagamento')
+        .join('vendas', 'vendas.id', 'vendapagamento.venda_id')
+        .joinRaw(JOIN_CAIXA_DO_PAGAMENTO)
+        .join('pos', 'pos.id', 'caixa.pos_id')
+        .join('empresa', 'empresa.id', 'pos.empresa_id')
+        .where('empresa.company_alias', filtro.company_alias)
+    ).whereBetween('vendapagamento.created_at', [periodo.inicio, periodo.fim])
 
     if (filtro.pos_id) entradasQuery = entradasQuery.where('pos.id', filtro.pos_id)
 

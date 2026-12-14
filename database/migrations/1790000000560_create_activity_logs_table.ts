@@ -63,6 +63,12 @@ export default class extends BaseSchema {
           table.uuid('user_id').nullable()
           table.string('user_email', 254).nullable()
 
+          // O nome de quem fez a acção, copiado no momento — como o email, e pela
+          // mesma razão: o registo tem de continuar legível depois de o funcionário
+          // ser apagado. É o que se lê num ecrã de auditoria sem ir procurar quem
+          // é `8f3a…`.
+          table.string('user_nome', 255).nullable()
+
           table.uuid('empresa_id').nullable()
 
           // O quê. `create`/`update`/`delete`/`login`/`error`, e os nomes de negócio
@@ -85,6 +91,27 @@ export default class extends BaseSchema {
           table.string('method', 10).nullable()
           table.string('route', 255).nullable()
           table.integer('status_code').nullable()
+
+          // O pedido e a resposta inteiros. Nada entra em bruto: tudo passa por
+          // `redigir()` (`app/helpers/activity_logger.ts`), que substitui por
+          // `[redigido]` qualquer campo com nome de segredo — password, token, hash,
+          // cookie, authorization, cvv, iban — a qualquer profundidade. Sem isso esta
+          // tabela seria o sítio mais perigoso da base de dados: é consultável,
+          // sobrevive ao apagar dos dados que descreve, e teria as palavras-passe de
+          // toda a gente.
+          //
+          // `longtext` pela mesma razão de `changes`. Cada coluna é cortada pelo
+          // serviço a alguns milhares de caracteres, com o corte marcado no valor: o
+          // que se quer é reconstruir o que aconteceu, não guardar uma segunda cópia
+          // da base de dados.
+          table.text('request_headers', 'longtext').nullable()
+          table.text('request_query', 'longtext').nullable()
+          table.text('request_body', 'longtext').nullable()
+          table.text('response_body', 'longtext').nullable()
+
+          // Quanto tempo o pedido demorou — a coluna que transforma o registo num
+          // sítio onde se responde a "o que estava lento ontem às 15h?".
+          table.integer('duration_ms').nullable()
 
           table.timestamp('created_at').notNullable().defaultTo(this.now())
 

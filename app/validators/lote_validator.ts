@@ -62,15 +62,21 @@ export const updateloteValidator = vine.compile(
       return !exists
 
     }).optional(),
+    // As datas são opcionais E anuláveis: omitir deixa o valor gravado como está, `null`
+    // apaga-o. Sem o `null` não haveria forma de tirar uma data já preenchida — o ecrã de
+    // edição enviaria o campo vazio e o backend ignorá-lo-ia em silêncio, deixando o valor
+    // antigo.
     data_validade: vine
       .date({ formats: ['iso8601'] })
       .afterOrEqual('today')
       .afterField('data_fabrico')
-      .optional(),
+      .optional()
+      .nullable(),
     data_fabrico: vine
       .date({ formats: ['iso8601'] })
       .beforeOrEqual('today')
-      .optional(),
+      .optional()
+      .nullable(),
     preco_venda: vine.number().decimal([0, 12]).positive().optional(),
     preco_compra: vine.number().decimal([0, 12]).positive().optional().use(requiredIfNotService()).use(CheckPrecoCompraEqualOrLessThanPrecoVenda()),
   })
