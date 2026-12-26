@@ -1,10 +1,10 @@
 import router from '@adonisjs/core/services/router'
-import app from '@adonisjs/core/services/app'
-import env from '#start/env'
 
-// auto swagger
-import AutoSwagger from 'adonis-autoswagger'
-import swagger from '#config/swagger'
+// auto swagger — desligado; para reativar, descomentar estes imports e o bloco no fim do ficheiro
+// import app from '@adonisjs/core/services/app'
+// import env from '#start/env'
+// import AutoSwagger from 'adonis-autoswagger'
+// import swagger from '#config/swagger'
 
 import './public_platform_routes.js'
 import './companydomainroutes.js'
