@@ -1,10 +1,12 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import empresaService from '#services/empresa_service'
 import {
+  RecuperarAliasValidator,
   CreateCompanyWithUserAndStartACompanyDetalhes,
   ResendVerificationEmailValidator,
 } from '#validators/empresa_validator'
 import mail from '@adonisjs/mail/services/main'
+import logger from '@adonisjs/core/services/logger'
 import AccountActivationMail from '#mails/account_activation_mail'
 import { buildActivationUrl, frontendBaseUrl } from '../helpers/Utils.js'
 
@@ -207,6 +209,25 @@ export default class empresasController {
     }
   }
   // ===================== ACTIVATE COMPANY ================
+  /**
+   * A resposta é sempre a mesma, haja ou não correspondência — e sai ANTES da procura e do
+   * envio. Esperar pelo envio fazia o caso "existe" demorar visivelmente mais, e o tempo de
+   * resposta contava o que o corpo cala.
+   */
+  async recuperar_alias({ request, response }: HttpContext) {
+    const payload = await request.validateUsing(RecuperarAliasValidator)
+
+    void this.service.recuperarAlias(payload).catch((error) => {
+      logger.error({ err: error }, 'Falha ao enviar o email de recuperação do nome curto')
+    })
+
+    return response.ok({
+      data: null,
+      message: 'Se os dados estiverem correctos, receberá um email com o nome curto da sua empresa.',
+      status: 200,
+    })
+  }
+
   async resend_verification_email({ request, response }: HttpContext) {
     try {
       const payload = await request.validateUsing(ResendVerificationEmailValidator)

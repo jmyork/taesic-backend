@@ -1,0 +1,30 @@
+{{-- Recuperação do nome curto da empresa (empresa_repository.recuperarAlias). --}}
+@component('emails/components/carta', {
+  year,
+  preheader: 'O nome curto que escreve no primeiro passo para entrar.'
+})
+
+  @component('emails/components/titulo')
+    O nome curto da sua empresa
+  @end
+
+  @component('emails/components/texto')
+    Recebemos um pedido para recuperar o nome curto da empresa {{ nomeDaEmpresa }}. É este o
+    valor a escrever no primeiro passo para entrar:
+  @end
+
+  @component('emails/components/painel')
+    <p style="margin:0;font-size:20px;font-weight:700;color:#0f172a;">{{ companyAlias }}</p>
+  @end
+
+  @!component('emails/components/botao', {
+    url: loginUrl,
+    texto: 'Entrar',
+    nota: 'A sua palavra-passe continua a mesma.'
+  })
+
+  @component('emails/components/nota')
+    Se não foi você a fazer este pedido, ignore este email. Nada muda na sua conta.
+  @end
+
+@end

@@ -20,6 +20,10 @@ router
   .post('api/resend-company-activation-email', [controllers.Empresa, 'resend_verification_email'])
   .use(emailActionThrottle) //(v)
 
+router
+  .post('api/recuperar-alias', [controllers.Empresa, 'recuperar_alias'])
+  .use(emailActionThrottle)
+
 router.post('api/auth/login', [controllers.Auth, 'login']).use([loginThrottle, loginIpThrottle]) //(V)
 
 router

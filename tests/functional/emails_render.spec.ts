@@ -8,6 +8,7 @@ import EmailAlteradoAvisoMail from '#mails/email_alterado_aviso_mail'
 import ForgotPasswordMail from '#mails/forgot_password_mail'
 import PasswordDefinitionMail from '#mails/password_definition_mail'
 import PromotorOtpMail from '#mails/promotor_otp_mail'
+import RecuperarAliasMail from '#mails/recuperar_alias_mail'
 import { escolherRemetente, REMETENTE_VERIFICADO } from '#mails/remetente'
 import type { BaseMail } from '@adonisjs/mail'
 
@@ -93,6 +94,17 @@ test.group('emails — todos os templates renderizam', (group) => {
     assert.equal(to, 'quem.esqueceu@example.com')
     assert.include(html, 'maria')
     assert.include(html, 'https://app.taesic.ao/reset/tok-789')
+  })
+
+  test('recuperação do nome curto da empresa', async ({ assert }) => {
+    const { html, to } = await render(
+      new RecuperarAliasMail('quem@example.com', 'Padaria Central', 'padaria-central', 'https://app.taesic.ao/login')
+    )
+    verificarBase(assert, html, 'recuperar_alias')
+    assert.equal(to, 'quem@example.com')
+    assert.include(html, 'Padaria Central')
+    assert.include(html, 'padaria-central')
+    assert.include(html, 'https://app.taesic.ao/login')
   })
 
   test('empresa activada — com e sem link de palavra-passe', async ({ assert }) => {
@@ -197,7 +209,7 @@ test.group('emails — todos saem do remetente verificado', (group) => {
   }
 
   /**
-   * As oito. Uma Mailable nova que não apareça aqui é uma Mailable que pode
+   * As nove. Uma Mailable nova que não apareça aqui é uma Mailable que pode
    * repetir este defeito sem ninguém dar por isso — por isso o teste seguinte
    * conta os ficheiros da pasta e compara.
    */
@@ -209,10 +221,11 @@ test.group('emails — todos saem do remetente verificado', (group) => {
     ['email_alterado_aviso', () => new EmailAlteradoAvisoMail('v@e.com', 'ze', 'Padaria', 'n@e.com')],
     ['forgot_password', () => new ForgotPasswordMail('a@e.com', 'maria', 'https://x/r/t')],
     ['password_definition', () => new PasswordDefinitionMail('a@e.com', 'ze', 'Padaria', 'https://x/r/t')],
+    ['recuperar_alias', () => new RecuperarAliasMail('a@e.com', 'Padaria', 'padaria', 'https://x/login')],
     ['promotor_otp', () => new PromotorOtpMail('a@e.com', 'Joana', '482913')],
   ]
 
-  test('as oito Mailables saem de {REMETENTE_VERIFICADO}', async ({ assert }) => {
+  test('as nove Mailables saem de {REMETENTE_VERIFICADO}', async ({ assert }) => {
     delete process.env.MAIL_FROM
 
     for (const [nome, construir] of TODAS) {

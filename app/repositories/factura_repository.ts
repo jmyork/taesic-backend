@@ -234,15 +234,28 @@ export default class FacturaRepository {
      *
      * A referência (`FT FT2026/14`) é derivada e não existe como coluna — procura-se
      * por série e por número, que é de onde ela sai. Escrever `FT2026` encontra a
-     * série; escrever `14` encontra o número.
+     * série; escrever `14` encontra o número; `FT2026/14`, com ou sem o código à
+     * frente, encontra esse documento e só esse.
      */
     if (data.q) {
+      // O código (`FT `) faz parte do que se lê no papel, mas não de coluna nenhuma.
+      const semCodigo = data.q.trim().replace(/^[a-z]{2}\s+(?=[a-z0-9]*\d)/i, '')
+      const referencia = semCodigo.match(/^([a-z0-9]+)\s*\/\s*(\d+)$/i)
       const termo = `%${data.q}%`
+
       query = query.where((sub) => {
+        if (referencia) {
+          // A numeração é por série, por isso o par identifica um documento.
+          sub
+            .where('factura.serie', referencia[1])
+            .where('factura.numero', Number(referencia[2]))
+          return
+        }
+
         sub
           .whereILike('factura.cliente_nome', termo)
           .orWhereILike('factura.cliente_nif', termo)
-          .orWhereILike('factura.serie', termo)
+          .orWhereILike('factura.serie', `%${semCodigo}%`)
           .orWhereILike('user.username', termo)
 
         const numero = Number(data.q)

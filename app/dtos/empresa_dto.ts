@@ -52,3 +52,8 @@ export interface UpdateempresaDTO {
 export interface ResendCompanyActivationEmailDTO{
   nif_ou_company_alias:string
 }
+
+export interface RecuperarAliasDTO {
+  nif: string
+  email: string
+}

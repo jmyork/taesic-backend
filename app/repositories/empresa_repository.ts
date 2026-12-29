@@ -1,6 +1,8 @@
 import { DateTime } from 'luxon'
 import Empresa from '#models/empresa'
-import { UpdateempresaDTO } from '#dtos/empresa_dto'
+import { RecuperarAliasDTO, UpdateempresaDTO } from '#dtos/empresa_dto'
+import mail from '@adonisjs/mail/services/main'
+import RecuperarAliasMail from '#mails/recuperar_alias_mail'
 import { CreateEmpresaUserDTO } from '#dtos/EmpresaUserDetalhes'
 
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
@@ -9,7 +11,7 @@ import User from '#models/user'
 import VerificationTokenHashService from '#services/verification_token_hash_service'
 // import authService from '#services/auth_service'
 // import empresaService from '#services/empresa_service'
-import { giveRoleToUser } from '../helpers/Utils.js'
+import { frontendBaseUrl, giveRoleToUser } from '../helpers/Utils.js'
 import { clonarPapeisPadrao } from '../helpers/papeis_da_empresa.js'
 import pessoa from '#models/pessoa'
 import { randomUUID } from 'crypto'
@@ -52,6 +54,33 @@ export default class empresaRepository {
 
   async getUnverifiedCompanies(trx?: TransactionClientContract) {
     return this.baseQuery(trx).where('verified', false)
+  }
+
+  /**
+   * Envia o nome curto da empresa para o email indicado, desde que pertença a um utilizador
+   * activo da empresa com aquele NIF. Sem correspondência não faz nada e não falha: quem
+   * chama não pode distinguir os dois casos.
+   */
+  async recuperarAlias({ nif, email }: RecuperarAliasDTO) {
+    const empresa = await Empresa.query().where('nif', nif).whereNull('deleted_at').first()
+    if (!empresa?.company_alias) return
+
+    const user = await User.query()
+      .where('empresa_id', empresa.id)
+      .where('email', email)
+      .whereNull('deleted_at')
+      .first()
+    if (!user) return
+
+    // Envia para o endereço gravado, e não para o que veio no pedido.
+    await mail.send(
+      new RecuperarAliasMail(
+        user.email,
+        empresa.nome,
+        empresa.company_alias,
+        `${frontendBaseUrl()}/login`
+      )
+    )
   }
 
   /**

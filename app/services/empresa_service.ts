@@ -1,5 +1,5 @@
 import empresaRepository from '#repositories/empresa_repository'
-import { ResendCompanyActivationEmailDTO, UpdateempresaDTO } from '#dtos/empresa_dto'
+import { RecuperarAliasDTO, ResendCompanyActivationEmailDTO, UpdateempresaDTO } from '#dtos/empresa_dto'
 // import User from '#models/user'
 // import emitter from '@adonisjs/core/services/emitter'
 import verification_token_hashRepository from '#repositories/verification_token_hash_repository'
@@ -28,6 +28,10 @@ export default class empresaService {
 
   getUnverifiedCompanies() {
     return this.repo.getUnverifiedCompanies()
+  }
+
+  async recuperarAlias(data: RecuperarAliasDTO) {
+    return await this.repo.recuperarAlias(data)
   }
 
   async create_account_with_detalhes(data: CreateEmpresaUserDTO) {

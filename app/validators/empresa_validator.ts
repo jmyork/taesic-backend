@@ -123,8 +123,7 @@ export const CreateCompanyWithUserAndStartACompanyDetalhes = vine.compile(
   vine.object({
     // USER
     user_username: vine.string().escape().trim().maxLength(255).minLength(3),
-    // Email do dono da empresa: é por ele que se activa a conta e se recupera o acesso,
-    // e é o que sai nas facturas — não pode ser temporário.
+    // Email do dono da empresa: é por ele que se activa a conta e se recupera o acesso — não pode ser temporário.
     user_email: vine.string().email().escape().trim().use(emailUtilizavel()),
     user_password: vine.string().trim().escape().minLength(8).maxLength(255),
 
@@ -208,6 +207,24 @@ export const SetupCompanyValidator = vine.compile(
       .optional(),
     ponto_de_venda: vine.string().trim().optional(),
     caixa: vine.string().trim().optional(),
+  })
+)
+
+/**
+ * Recuperação do nome curto da empresa, por quem já não sabe qual é.
+ *
+ * Só valida FORMATO. Um `.exists()` no NIF ou no email transformava esta rota pública num
+ * oráculo: o 400 diria a um estranho que empresas estão registadas e quem lá trabalha.
+ */
+export const RecuperarAliasValidator = vine.compile(
+  vine.object({
+    nif: vine
+      .string()
+      .trim()
+      .minLength(5)
+      .maxLength(20)
+      .regex(/^[A-Za-z0-9]+$/),
+    email: vine.string().trim().email().use(emailUtilizavel()),
   })
 )
 
