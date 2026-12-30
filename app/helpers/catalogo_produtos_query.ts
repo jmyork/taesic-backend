@@ -62,6 +62,7 @@ function buildCatalogoProdutosQuery(filter?: CatalogoProdutosFilterDTO, companyA
       })
   }
 
+  if (filter?.produto_id) query = query.where('produtos.id', filter.produto_id)
   if (filter?.marca_id) query = query.where('produtos.marca_id', filter.marca_id)
   if (filter?.formato_id) query = query.where('produtos.formato_id', filter.formato_id)
   if (filter?.fabricante_id) query = query.where('produtos.fabricante_id', filter.fabricante_id)
@@ -138,16 +139,21 @@ function buildCatalogoProdutosQuery(filter?: CatalogoProdutosFilterDTO, companyA
     // Cada preload traz só os campos de negócio da relação — nunca enabled/created_at/
     // updated_at/deleted_at nem FKs redundantes (ex.: o empresa_id de dentro de marca/
     // fabricante/etc., já implícito por pertencerem ao mesmo produto).
-    .preload('descricoes', (q) => q.select('id', 'propriedade', 'descricao_detalhada'))
-    .preload('contraindicacoes', (q) => q.select('id', 'contraindicacao'))
-    .preload('recomendacoes', (q) => q.select('id', 'recomendacao'))
-    .preload('categorias', (q) => q.select('id', 'nome', 'descricao'))
+    .preload('descricoes', (q) => q.whereNull('deleted_at').select('id', 'propriedade', 'descricao_detalhada'))
+    .preload('contraindicacoes', (q) => q.whereNull('deleted_at').select('id', 'contraindicacao'))
+    .preload('recomendacoes', (q) => q.whereNull('deleted_at').select('id', 'recomendacao'))
+    .preload('categorias', (q) =>
+      q
+        .whereNull('produto_categorias.deleted_at')
+        .whereNull('categorias_produtos.deleted_at')
+        .select('id', 'nome', 'descricao')
+    )
     .preload('marca', (q) => q.select('id', 'nome', 'descricao'))
     .preload('fabricante', (q) => q.select('id', 'nome', 'email', 'telefone', 'endereco'))
     .preload('formato', (q) => q.select('id', 'nome', 'descricao'))
     .preload('fornecedor', (q) => q.select('id', 'nome', 'email', 'telefone', 'endereco'))
     .preload('empresa', (q) => q.select('id', 'nome', 'company_alias'))
-    .preload('medias', (q) => q.select('id', 'media'))
+    .preload('medias', (q) => q.whereNull('deleted_at').select('id', 'media'))
     .preload('lotes', (q) =>
       q
         .whereNull('deleted_at')

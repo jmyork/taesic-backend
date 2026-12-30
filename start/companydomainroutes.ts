@@ -251,6 +251,22 @@ router
             .where('nif', /^[a-zA-Z0-9]+$/)
             .as('domain_nif.consultar')
 
+        // Encomendas da loja online.
+        router.get('encomendas-online', [controllers.EncomendasOnline, 'index']).as('domain_encomendas_online.index')
+        router.post('encomendas-online/entrega', [controllers.EncomendasOnline, 'entrega']).as('domain_encomendas_online.entrega')
+        router.get('encomendas-online/:id', [controllers.EncomendasOnline, 'show']).as('domain_encomendas_online.show')
+        router.post('encomendas-online/:id/preco', [controllers.EncomendasOnline, 'preco']).as('domain_encomendas_online.preco')
+        router.post('encomendas-online/:id/pagamento', [controllers.EncomendasOnline, 'pagamento']).as('domain_encomendas_online.pagamento')
+        router.post('encomendas-online/:id/desbloquear', [controllers.EncomendasOnline, 'desbloquear']).as('domain_encomendas_online.desbloquear')
+        router.post('encomendas-online/:id/reenviar', [controllers.EncomendasOnline, 'reenviar']).as('domain_encomendas_online.reenviar')
+        router.post('encomendas-online/:id/cancelar', [controllers.EncomendasOnline, 'cancelar']).as('domain_encomendas_online.cancelar')
+
+        // Chaves da API pública (portal do programador).
+        router.get('api-keys', [controllers.ApiKeys, 'index']).as('domain_api_keys.index')
+        router.post('api-keys', [controllers.ApiKeys, 'store']).as('domain_api_keys.store')
+        router.post('api-keys/:id/regenerar', [controllers.ApiKeys, 'regenerar']).as('domain_api_keys.regenerar')
+        router.delete('api-keys/:id', [controllers.ApiKeys, 'destroy']).as('domain_api_keys.destroy')
+
         // Despesas — registo manual de gastos da empresa (renda, salários, serviços, etc.),
         // usado pelo Relatório de Despesas e pelo Fluxo de Caixa.
         router.resource('despesas', controllers.Despesas)
@@ -405,3 +421,18 @@ router
     .where('company_alias', /^(?!.*--)[a-z]+(?:-[a-z]+)*$/) //(v)
     .use(emailActionThrottle)
     .as('domain_forgot.password')
+
+router
+  .get('encomendas-online-acesso', [controllers.EncomendasOnline, 'acesso'])
+  .prefix('api/:company_alias')
+  .use(middleware.auth({ guards: ['api'] }))
+  .use(middleware.ValidateCompanyAliasMiddleware())
+  .as('domain_encomendas_online_acesso')
+
+// O menu pergunta se deve mostrar o portal do programador (ver ApiKeysController.acesso).
+router
+  .get('api-keys/acesso', [controllers.ApiKeys, 'acesso'])
+  .prefix('api/:company_alias')
+  .use(middleware.auth({ guards: ['api'] }))
+  .use(middleware.ValidateCompanyAliasMiddleware())
+  .as('domain_api_keys_acesso')

@@ -52,6 +52,33 @@ export class ActivityLogSchema extends BaseModel {
   declare userNome: string | null
 }
 
+export class ApiKeySchema extends BaseModel {
+  static $columns = ['createdAt', 'criadaPor', 'empresaId', 'escopos', 'hash', 'id', 'nome', 'prefixo', 'revogadaEm', 'ultimoUsoEm', 'updatedAt'] as const
+  $columns = ApiKeySchema.$columns
+  @column.dateTime({ autoCreate: true })
+  declare createdAt: DateTime | null
+  @column()
+  declare criadaPor: string | null
+  @column()
+  declare empresaId: string
+  @column()
+  declare escopos: string
+  @column()
+  declare hash: string
+  @column({ isPrimary: true })
+  declare id: string
+  @column()
+  declare nome: string
+  @column()
+  declare prefixo: string
+  @column.dateTime()
+  declare revogadaEm: DateTime | null
+  @column.dateTime()
+  declare ultimoUsoEm: DateTime | null
+  @column.dateTime({ autoCreate: true, autoUpdate: true })
+  declare updatedAt: DateTime | null
+}
+
 export class AuthAccessTokenSchema extends BaseModel {
   static $columns = ['abilities', 'createdAt', 'expiresAt', 'hash', 'id', 'lastUsedAt', 'name', 'tokenableId', 'type', 'updatedAt'] as const
   $columns = AuthAccessTokenSchema.$columns
@@ -403,6 +430,77 @@ export class EmpresaRamoSchema extends BaseModel {
   declare ramo: string
   @column.dateTime({ autoCreate: true, autoUpdate: true })
   declare updatedAt: DateTime
+}
+
+export class EncomendaOnlineSchema extends BaseModel {
+  static $columns = ['clienteEmail', 'clienteId', 'clienteNif', 'clienteNome', 'clienteTelefone', 'comprovativo', 'confirmadaEm', 'createdAt', 'empresaId', 'entregueEm', 'entreguePor', 'estado', 'facturaId', 'id', 'lat', 'linhas', 'lng', 'lojaCor', 'lojaDestaque', 'lojaNome', 'lojaUrl', 'morada', 'nifNome', 'notas', 'pagoConfirmadoPor', 'pagoEm', 'reclamacao', 'referencia', 'subtotal', 'taxa', 'tentativas', 'total', 'updatedAt'] as const
+  $columns = EncomendaOnlineSchema.$columns
+  @column()
+  declare clienteEmail: string | null
+  @column()
+  declare clienteId: string | null
+  @column()
+  declare clienteNif: string | null
+  @column()
+  declare clienteNome: string
+  @column()
+  declare clienteTelefone: string
+  @column()
+  declare comprovativo: string | null
+  @column.dateTime()
+  declare confirmadaEm: DateTime | null
+  @column.dateTime({ autoCreate: true })
+  declare createdAt: DateTime | null
+  @column()
+  declare empresaId: string
+  @column.dateTime()
+  declare entregueEm: DateTime | null
+  @column()
+  declare entreguePor: string | null
+  @column()
+  declare estado: string
+  @column()
+  declare facturaId: string | null
+  @column({ isPrimary: true })
+  declare id: string
+  @column()
+  declare lat: string | null
+  @column()
+  declare linhas: string
+  @column()
+  declare lng: string | null
+  @column()
+  declare lojaCor: string | null
+  @column()
+  declare lojaDestaque: string | null
+  @column()
+  declare lojaNome: string | null
+  @column()
+  declare lojaUrl: string | null
+  @column()
+  declare morada: string | null
+  @column()
+  declare nifNome: string | null
+  @column()
+  declare notas: string | null
+  @column()
+  declare pagoConfirmadoPor: string | null
+  @column.dateTime()
+  declare pagoEm: DateTime | null
+  @column()
+  declare reclamacao: string | null
+  @column()
+  declare referencia: string
+  @column()
+  declare subtotal: string
+  @column()
+  declare taxa: string
+  @column()
+  declare tentativas: number
+  @column()
+  declare total: string | null
+  @column.dateTime({ autoCreate: true, autoUpdate: true })
+  declare updatedAt: DateTime | null
 }
 
 export class EstoqueSchema extends BaseModel {

@@ -89,6 +89,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   | `MAIL_FROM=BKNKV` no .env o que seguia para a Resend era a palavra `BKNKV`.
   */
   MAIL_FROM: Env.schema.string.optional(),
+  /** Endereço dos emails das lojas online, que saem com a marca da loja e não com a do TAESIC. */
+  MAIL_LOJA_FROM: Env.schema.string.optional(),
 
   /*
   | Destinatário dos alertas operacionais (estoque crítico, validade próxima,

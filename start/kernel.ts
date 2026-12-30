@@ -52,6 +52,7 @@ router.use([
  * the routes or the routes group.
  */
 export const middleware = router.named({
+  apiKey: () => import('#middleware/api_key_middleware'),
   permission: () => import('#middleware/permission_middleware'),
   adminOnly: () => import('#middleware/admin_only_middleware'),
   validateCompanyAlias: () => import('#middleware/validate_company_alias_middleware'),

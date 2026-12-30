@@ -7,6 +7,9 @@ export interface CatalogoProdutosFilterDTO {
   /** Pesquisa em produtos.nome, produtos.descricao e nas descrições detalhadas do produto. */
   q?: string
 
+  /** Um só produto, com a mesma forma da listagem. */
+  produto_id?: string
+
   marca_id?: string
   formato_id?: string
   fabricante_id?: string

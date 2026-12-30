@@ -94,6 +94,8 @@ export default class ActivityLogMiddleware {
         // chamada explícita a `registarActividade()` o pode acrescentar.
         subject_id: (ctx.params?.id as string | undefined) ?? null,
         status_code: estado,
+        // Um pedido da API pública não tem utilizador: a empresa vem da chave.
+        empresa_id: ctx.apiChave?.empresaId,
         duration_ms: duracao,
         description: estado >= 400 ? `Pedido recusado (${estado})` : null,
         request_headers: cabecalhos,

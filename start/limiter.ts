@@ -223,3 +223,15 @@ export const otpConfirmThrottle = limiter.define('otp_confirm', (ctx) => {
       .usingKey(chaveDoAlvo(ctx, 'otp_confirm', ctx.request.input('email')))
   )
 })
+
+/** API pública: por CHAVE, para a integração de uma empresa não gastar a quota de outra. */
+export const apiPublicaThrottle = limiter.define('api_publica', (ctx) => {
+  return comLogDeBloqueio(
+    'api_publica',
+    ctx,
+    limiter
+      .allowRequests(60)
+      .every('1 minute')
+      .usingKey(chaveDoAlvo(ctx, 'api_publica', ctx.apiChave?.id))
+  )
+})

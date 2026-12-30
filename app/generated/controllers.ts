@@ -1,4 +1,7 @@
 import AuthController from '#controllers/auth_controller'
+import ApiEncomendasController from '#controllers/api_encomendas_controller'
+import ApiKeysController from '#controllers/api_keys_controller'
+import ApiPublicaController from '#controllers/api_publica_controller'
 import caixasController from '#controllers/caixa_controller'
 import CatalogoPublicoController from '#controllers/catalogo_publico_controller'
 import categorias_produtossController from '#controllers/categorias_produtos_controller'
@@ -10,6 +13,7 @@ import DomainPapelController from '#controllers/domain_papel_controller'
 import DomainUserPapelController from '#controllers/domain_user_papel_controller'
 import empresasController from '#controllers/empresa_controller'
 import estoquesController from '#controllers/estoque_controller'
+import EncomendasOnlineController from '#controllers/encomendas_online_controller'
 import FacturaController from '#controllers/factura_controller'
 import lotesController from '#controllers/lote_controller'
 import marcasController from '#controllers/marca_controller'
@@ -53,12 +57,16 @@ import VerificationTokenHashController from '#controllers/verification_token_has
  */
 export const controllers = {
   Auth: AuthController,
+  ApiEncomendas: ApiEncomendasController,
+  ApiKeys: ApiKeysController,
+  ApiPublica: ApiPublicaController,
   Caixa: caixasController,
   CatalogoPublico: CatalogoPublicoController,
   CategoriasProdutos: categorias_produtossController,
   Cliente: clientesController,
   Cobranca: cobrancasController,
   Cupom: cupomsController,
+  EncomendasOnline: EncomendasOnlineController,
   Despesas: despesasController,
   DomainPapel: DomainPapelController,
   DomainUserPapel: DomainUserPapelController,

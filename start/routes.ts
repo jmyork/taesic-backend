@@ -7,6 +7,7 @@ import router from '@adonisjs/core/services/router'
 // import swagger from '#config/swagger'
 
 import './public_platform_routes.js'
+import './public_api_routes.js'
 import './companydomainroutes.js'
 import { middleware } from './kernel.js'
 import { loginThrottle, loginIpThrottle, signupThrottle, emailActionThrottle } from '#start/limiter'

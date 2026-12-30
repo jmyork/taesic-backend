@@ -73,6 +73,14 @@ export function escolherRemetente(configurado: string | undefined): string {
   return limpo && limpo.includes('@') ? limpo : REMETENTE_VERIFICADO
 }
 
+/** O endereço das lojas online: no mesmo domínio verificado, sem "taesic" no nome. */
+export const REMETENTE_DAS_LOJAS = 'noreply.loja@bknkv.com'
+
+export function remetenteDasLojas(): string {
+  const limpo = env.get('MAIL_LOJA_FROM')?.trim()
+  return limpo && limpo.includes('@') ? limpo : REMETENTE_DAS_LOJAS
+}
+
 /** O mesmo, a ler `MAIL_FROM`. É isto que as oito Mailables chamam. */
 export function remetente(): string {
   return escolherRemetente(env.get('MAIL_FROM'))

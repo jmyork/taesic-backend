@@ -39,6 +39,12 @@ export default class ApenasBffMiddleware {
       { cliente: 'backoffice', segredo: env.get('BFF_SHARED_SECRET_BACKOFFICE')?.trim() ?? '' },
     ].filter((c) => c.segredo.length > 0)
 
+    // A API pública é chamada pelos sistemas dos clientes, não por um frontend nosso;
+    // cada uma das suas rotas exige uma chave (ver start/public_api_routes.ts).
+    if (ctx.route?.pattern.startsWith('/api/v1/')) {
+      return next()
+    }
+
     if (conhecidos.length === 0) {
       return next()
     }

@@ -305,6 +305,18 @@ export const PERMISSOES_PADRAO: PermissaoPadrao[] = [
     descricao: 'Ver produtos mais vendidos via promotores',
   },
   // ==================== DESPESAS DOMAIN ====================
+  { nome: 'domain_encomendas_online.index', descricao: 'Ver as encomendas online' },
+  { nome: 'domain_encomendas_online.show', descricao: 'Ver uma encomenda online' },
+  { nome: 'domain_encomendas_online.preco', descricao: 'Definir o preço de uma encomenda online' },
+  { nome: 'domain_encomendas_online.pagamento', descricao: 'Confirmar o pagamento de uma encomenda online' },
+  { nome: 'domain_encomendas_online.entrega', descricao: 'Confirmar a entrega com o código do cliente' },
+  { nome: 'domain_encomendas_online.desbloquear', descricao: 'Desbloquear o código de entrega' },
+  { nome: 'domain_encomendas_online.reenviar', descricao: 'Reenviar o email de uma encomenda' },
+  { nome: 'domain_encomendas_online.cancelar', descricao: 'Cancelar uma encomenda online' },
+  { nome: 'domain_api_keys.index', descricao: 'Listar chaves de API' },
+  { nome: 'domain_api_keys.store', descricao: 'Criar chave de API' },
+  { nome: 'domain_api_keys.destroy', descricao: 'Revogar chave de API' },
+  { nome: 'domain_api_keys.regenerar', descricao: 'Regenerar o token de uma chave de API' },
   { nome: 'domain_despesas.index', descricao: 'Listar despesas da empresa' },
   { nome: 'domain_despesas.show', descricao: 'Ver despesa específica' },
   { nome: 'domain_despesas.store', descricao: 'Registar despesa' },
@@ -673,6 +685,22 @@ export const PERMISSOES_PADRAO: PermissaoPadrao[] = [
 export const PERMISSOES_POR_PAPEL: Record<string, string[]> = {
   // ===== ADMIN (Domínio) - Acesso total =====
   Admin: [
+    // Encomendas da loja online
+    'domain_encomendas_online.index',
+    'domain_encomendas_online.show',
+    'domain_encomendas_online.preco',
+    'domain_encomendas_online.pagamento',
+    'domain_encomendas_online.entrega',
+    'domain_encomendas_online.desbloquear',
+    'domain_encomendas_online.cancelar',
+    'domain_encomendas_online.reenviar',
+
+    // Chaves da API pública — só o Admin
+    'domain_api_keys.index',
+    'domain_api_keys.store',
+    'domain_api_keys.destroy',
+    'domain_api_keys.regenerar',
+
     // Produto-Marcas (5 perms)
 
     'domain_produto_marcas.index',

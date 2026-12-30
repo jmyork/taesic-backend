@@ -5,11 +5,12 @@ import AlertaOperacionalMail from '#mails/alerta_operacional_mail'
 import CompanyActivatedMail from '#mails/company_activated_mail'
 import EmailAlteradoActivacaoMail from '#mails/email_alterado_activacao_mail'
 import EmailAlteradoAvisoMail from '#mails/email_alterado_aviso_mail'
+import EncomendaMail from '#mails/encomenda_mail'
 import ForgotPasswordMail from '#mails/forgot_password_mail'
 import PasswordDefinitionMail from '#mails/password_definition_mail'
 import PromotorOtpMail from '#mails/promotor_otp_mail'
 import RecuperarAliasMail from '#mails/recuperar_alias_mail'
-import { escolherRemetente, REMETENTE_VERIFICADO } from '#mails/remetente'
+import { escolherRemetente, REMETENTE_DAS_LOJAS, REMETENTE_VERIFICADO } from '#mails/remetente'
 import type { BaseMail } from '@adonisjs/mail'
 
 /**
@@ -216,6 +217,7 @@ test.group('emails — todos saem do remetente verificado', (group) => {
   const TODAS: Array<[string, () => BaseMail]> = [
     ['account_activation', () => new AccountActivationMail('a@e.com', 'Ana', 'Padaria', 'https://x/v/t')],
     ['alerta_operacional', () => new AlertaOperacionalMail('a@e.com', 'Estoque crítico', ['linha'])],
+    ['encomenda', () => new EncomendaMail({ destinatario: 'a@e.com', nome: 'Ana', empresa: 'Padaria', referencia: 'EN-1', assunto: 'Encomenda', linhas: ['linha'], url: 'https://x/pedido/EN-1', botao: 'Ver', factura: null, itens: [], taxa: 0, marca: { nome: 'gráfica', destaque: 'yb', cor: '#b4434d' } })],
     ['company_activated', () => new CompanyActivatedMail('a@e.com', 'Ana', 'Padaria', 'https://x/r/t')],
     ['email_alterado_activacao', () => new EmailAlteradoActivacaoMail('n@e.com', 'ze', 'Padaria', 'v@e.com', 'https://x/v/t')],
     ['email_alterado_aviso', () => new EmailAlteradoAvisoMail('v@e.com', 'ze', 'Padaria', 'n@e.com')],
@@ -225,14 +227,27 @@ test.group('emails — todos saem do remetente verificado', (group) => {
     ['promotor_otp', () => new PromotorOtpMail('a@e.com', 'Joana', '482913')],
   ]
 
-  test('as nove Mailables saem de {REMETENTE_VERIFICADO}', async ({ assert }) => {
+  test('as nove Mailables do TAESIC saem de {REMETENTE_VERIFICADO}', async ({ assert }) => {
     delete process.env.MAIL_FROM
 
-    for (const [nome, construir] of TODAS) {
+    // A da encomenda sai em nome da loja: tem o seu próprio teste, abaixo.
+    for (const [nome, construir] of TODAS.filter(([n]) => n !== 'encomenda')) {
       const de = await remetenteDe(construir())
       assert.equal(de, REMETENTE_VERIFICADO, `${nome}: remetente errado`)
       assert.include(de, '@bknkv.com', `${nome}: o domínio verificado é bknkv.com`)
     }
+  })
+
+  test('o email de uma encomenda tem a cara da loja e não a do TAESIC', async ({ assert }) => {
+    const mensagem = TODAS.find(([n]) => n === 'encomenda')![1]()
+    await mensagem.buildWithContents()
+    const dados = mensagem.message.toObject()
+    const { address, name } = dados.message.from as { address: string; name: string }
+    assert.equal(address, REMETENTE_DAS_LOJAS)
+    assert.equal(name, 'gráficayb')
+    const html = String(dados.message.html)
+    assert.include(html, '#b4434d')
+    assert.notMatch(html + dados.message.subject + address, /taesic/i)
   })
 
   test('nenhuma Mailable ficou de fora desta lista', async ({ assert }) => {
